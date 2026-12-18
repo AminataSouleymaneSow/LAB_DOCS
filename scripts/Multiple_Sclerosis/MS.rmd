@@ -40,13 +40,14 @@ MS_matrix <- as(MS, "sparseMatrix")
 
 MS <- CreateSeuratObject(MS_matrix, project = "MS")
 saveRDS(MS, file = "data/process/SeuratObjects/Multiple_Sclerosis/MS_raw.rds")
+
 ```
 
 ## 4. Quality control
 
 ```{r, fig.width=10, fig.height=8}
 
-MS <- readRDS("data/process/SeuratObjects/Multiple_Sclerosis/MS_raw.rds")
+MS <- readRDS("data/process/SeuratObjects/MS/MS_raw.rds")
 
 MS[["percent.mt"]] <- PercentageFeatureSet(MS, pattern = "^MT-")
 VlnPlot(MS, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3, log = TRUE)
@@ -59,7 +60,6 @@ plot1 <- FeatureScatter(MS, feature1 = "nCount_RNA", feature2 = "percent.mt")
 plot2 <- FeatureScatter(MS, feature1 = "nCount_RNA", feature2 = "nFeature_RNA")
 plot1 + plot2
 
-ElbowPlot(MS, ndims = 50, reduction = "pca")
 ```
 
 ## 5. Normalization, PCA and clustering resolutions
@@ -73,7 +73,7 @@ MS <- RunPCA(MS, features = VariableFeatures(object = MS))
 MS <- RunUMAP(MS, dims = 1:30)
 
 p <- DimPlot(MS, reduction = "umap", label = TRUE)
-ggsave(filename = "output/Multiple_Sclerosis/MSUmap.png", plot = p, width = 12, height = 8)
+ggsave(filename = "output/MS/MSUmap.png", plot = p, width = 12, height = 8)
 
 # elbow plot to help pick the number of dims/neighbors for clustering
 ElbowPlot(MS, ndims = 50, reduction = "pca")
@@ -163,6 +163,7 @@ genes <- c(
   "RBFOX3", "MAP2", "SNAP25"
 )
 ```
+
 
 ```{r}
 # check expression of a few markers to see if subclustering is needed
@@ -265,6 +266,7 @@ p <- p + theme(
 )
 ggsave(filename = "output/MS/MS_cluster_name.pdf", plot = p, width = 12, height = 10)
 ```
+
 
 ```{r}
 
@@ -578,6 +580,7 @@ ht <- ComplexHeatmap::Heatmap(
 pdf("output/MS/TLS_markers.pdf", width = 8, height = 10)
 ComplexHeatmap::draw(ht, merge_legend = TRUE)
 dev.off()
+
 ```
 
 ## 11. Save the processed object

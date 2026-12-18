@@ -30,8 +30,11 @@ knitr::opts_knit$set(root.dir = "/mnt/nfs/WORKSP/aminata.sow/LAB_DOCS")
 ## 2. Load raw data and merge samples by lobe
 
 ```{r}
+
 library(Seurat)
 library(DropletUtils)
+
+set.seed(123)
 
 data.dir <- "../../tomas.gomes/processed.data/autoimm_scrna_TomasGuerreiro/Datasets/Idiopathic Pulmonary Fibrosis/GSE128033_RAW"
 save.base <- "data/process/SeuratObjects/IPF"
@@ -48,6 +51,7 @@ for (folder_path in sample.dirs) {
   folder_name <- basename(folder_path)
   message("Processing ", folder_name)
   counts <- Read10X(data.dir = folder_path)
+  rownames(counts) <- gsub("_", "-", rownames(counts))
 
   # droplet filtering
   iscell_dd <- defaultDrops(counts, expected = 5000)
@@ -97,6 +101,7 @@ for (grp in names(groups)) {
 
 rm(combined)
 gc(full = TRUE)
+
 ```
 
 # Upper lobe
@@ -104,6 +109,7 @@ gc(full = TRUE)
 ## 3. Quality control and filtering
 
 ```{r, fig.width=10, fig.height=8}
+
 IPF.U <- readRDS("data/process/SeuratObjects/IPF/Upper/IPF_U.rds")
 DefaultAssay(IPF.U) # confirm default assay is RNA
 
@@ -116,23 +122,28 @@ IPF.U <- subset(IPF.U, subset = nFeature_RNA > 200 & nFeature_RNA < 7000 & perce
 
 ```
 
+
 ## 4. Normalization, scaling, and PCA
 
 ```{r}
+
 IPF.U <- NormalizeData(IPF.U)
 IPF.U <- FindVariableFeatures(IPF.U)
 IPF.U <- ScaleData(IPF.U, vars.to.regress = c("nCount_RNA", "percent.mt"), features = VariableFeatures(object = IPF.U))
 IPF.U <- RunPCA(IPF.U, features = VariableFeatures(object = IPF.U))
 ElbowPlot(IPF.U)
 IPF.U <- RunUMAP(IPF.U, dims = 1:20)
+
 ```
 
 ## 5. Harmony integration and clustering resolutions
 
 ```{r}
+set.seed(123)
 library(harmony)
 IPF.U <- RunHarmony(IPF.U, group.by.vars = "sample", orig.reduction = "pca", dims.use = 1:20)
 IPF.U[["RNA"]] <- JoinLayers(IPF.U[["RNA"]])
+set.seed(123)
 IPF.U <- RunUMAP(IPF.U, reduction = "harmony", dims = 1:20, reduction.name = "umap.harmony")
 
 # scan a range of resolutions before picking one
@@ -161,22 +172,27 @@ for (res in res_cols) {
 dev.off()
 
 # resolution 0.5 was chosen for downstream clustering
-p <- DimPlot(IPF.U, group.by = "res_0.5", label = TRUE, reduction = "umap.harmony", label.size = 6) +
-  ggtitle("Resolution: 0.5") +
-  NoLegend() +
-  labs(x = "UMAP.h", y = "UMAP.h")
-ggsave(filename = "output/IPF/Upper/Resolution.pdf", plot = p, width = 10, height = 8, dpi = 300)
+#p <- DimPlot(IPF.U, group.by = "res_0.5", label = TRUE, reduction = "umap.harmony", label.size = 6) +
+  #ggtitle("Resolution: 0.5") +
+  #NoLegend() +
+  #labs(x = "UMAP.h", y = "UMAP.h")
+#ggsave(filename = "output/IPF/Upper/Resolution.pdf", plot = p, width = 10, height = 8, dpi = 300)
+
 ```
+
+
 
 ## 6. Clustering and marker genes
 
 ```{r}
+
 IPF.U <- FindNeighbors(IPF.U, reduction = "harmony", dims = 1:20)
 IPF.U <- FindClusters(IPF.U, resolution = 0.5, cluster.name = "harmony_clusters")
 
 # markers per cluster, used below to name the cell types
 IPF.Umarkers <- FindAllMarkers(IPF.U, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25)
 IPF.Umarkers <- IPF.Umarkers %>% filter(p_val_adj < 0.05, abs(avg_log2FC) > 0.25)
+
 ```
 
 ## 7. Marker genes for cell type annotation
@@ -316,6 +332,8 @@ p <- p + theme(
   axis.text.y = element_text(size = 9, face = "bold")
 )
 ggsave(filename = "output/IPF/Upper/cluster.pdf", plot = p, width = 20, height = 8)
+
+
 ```
 
 ## 8. Subclustering
@@ -333,6 +351,7 @@ P <- DimPlot(IPF.U, group.by = "sub.cluster", reduction = "umap.harmony", label 
   labs(x = "UMAP.h", y = "UMAP.h")
 P
 ggsave(filename = "output/IPF/Upper/sub.cluster.pdf", plot = P, width = 10, height = 8)
+
 ```
 
 ## 9.cell type labels
@@ -389,6 +408,7 @@ p <- p + theme(
 pdf("/mnt/nfs/WORKSP/aminata.sow/LAB_DOCS/output/IPF/Upper/IPFU_cluster_name.pdf", width = 20, height = 10)
 print(p)
 dev.off()
+
 ```
 
 ## 10. Major cell types and UMAP
@@ -786,6 +806,7 @@ write.table(colnames(expr),
 ## 16. Quality control and filtering
 
 ```{r}
+
 IPF.L <- readRDS("data/process/SeuratObjects/IPF/Lower/IPF_L.rds")
 DefaultAssay(IPF.L) # confirm default assay is RNA
 
@@ -814,6 +835,7 @@ ElbowPlot(IPF.L)
 ## 18. Harmony integration and clustering resolutions
 
 ```{r}
+
 library(harmony)
 IPF.L <- RunHarmony(IPF.L, group.by.vars = "sample", orig.reduction = "pca", dims.use = 1:20)
 IPF.L[["RNA"]] <- JoinLayers(IPF.L[["RNA"]])
@@ -839,11 +861,12 @@ for (res in res_cols) {
 }
 
 # resolution 0.5 was chosen for downstream clustering
-p <- DimPlot(IPF.L, group.by = "res_0.5", label = TRUE, reduction = "umap.harmony") +
-  ggtitle("Resolution: 0.5") +
-  NoLegend() +
-  labs(x = "UMAP.h", y = "UMAP.h")
-ggsave(filename = "output/IPF/Low/IPF.L_resolution.pdf", plot = p, width = 10, height = 8, dpi = 300)
+#p <- DimPlot(IPF.L, group.by = "res_0.5", label = TRUE, reduction = "umap.harmony") +
+  #ggtitle("Resolution: 0.5") +
+  #NoLegend() +
+  #labs(x = "UMAP.h", y = "UMAP.h")
+#ggsave(filename = "output/IPF/Low/IPF.L_resolution.pdf", plot = p, width = 10, height = 8, dpi = 300)
+
 ```
 
 ## 19. Clustering and marker genes
@@ -855,6 +878,7 @@ IPF.L <- FindClusters(IPF.L, resolution = 0.5, cluster.name = "harmony_clusters"
 # markers per cluster, used below to name the cell types
 IPF.Lmarkers <- FindAllMarkers(IPF.L, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25)
 IPF.Lmarkers <- IPF.Lmarkers %>% filter(p_val_adj < 0.05, abs(avg_log2FC) > 0.25)
+
 ```
 
 ## 20. Marker genes for cell type annotation
@@ -977,6 +1001,7 @@ genes <- c(
 ```{r}
 l <- FeaturePlot(IPF.L, features = unique(genes), combine = FALSE, order = TRUE, reduction = "umap.harmony")
 names(l) <- unique(genes)
+
 ```
 
 ```{r}
@@ -1002,6 +1027,7 @@ p <- p + theme(
 )
 
 ggsave(filename = "output/IPF/Low/IPFL_cluster.pdf", plot = p, width = 20, height = 8)
+
 ```
 
 ## 21. Fine-grained cell type labels
@@ -1054,11 +1080,13 @@ p <- p + theme(
   axis.text.y = element_text(size = 9, face = "bold")
 )
 ggsave(filename = "output/IPF/Low/IPFL_cluster_name.pdf", plot = p, width = 20, height = 10)
+
 ```
 
 ## 22. Major cell types and UMAP
 
 ```{r, fig.width=14, fig.height=8}
+
 Idents(IPF.L) <- "harmony_clusters"
 cluster_name <- c(
   "0" = "Macrophages",
@@ -1137,11 +1165,13 @@ fig1a <- ggplot(umap_df, aes(umapharmony_1, umapharmony_2, color = Major_Celltyp
 
 fig1a
 ggsave(filename = "output/IPF/Low/IPFL_cellType.pdf", plot = fig1a, width = 12, height = 10)
+
 ```
 
 ## 23. Marker expression heatmap by major cell type
 
 ```{r}
+
 Idents(IPF.L) <- "Major_Celltype"
 DefaultAssay(IPF.L) <- "RNA"
 expr_mat <- GetAssayData(IPF.L, layer = "data")
@@ -1217,6 +1247,7 @@ ht <- ComplexHeatmap::Heatmap(
 pdf("output/IPF/Low/IPF.L_markers.pdf", width = 10, height = 15)
 ComplexHeatmap::draw(ht)
 dev.off()
+
 ```
 
 ## 24. Correlation between cell types
@@ -1250,6 +1281,7 @@ pheatmap(
   fontsize_col = 9
 )
 dev.off()
+
 ```
 
 ## 25. Broader cell-type grouping (General)
@@ -1274,11 +1306,13 @@ IPF.L$General <- recode(IPF.L$Major_Celltype,
   "Lymphatic Endothelial" = "Endothelial Cells",
   "Basal Cells" = "Epithelial Cells"
 )
+
 ```
 
 ## 26. TLS (tertiary lymphoid structure) marker heatmap
 
 ```{r}
+
 # marker sets per functional group, from genes_TLS.csv
 germinal_center <- c(
   "AID", "BCL6", "PAX5", "CD40LG", "AICDA", "MYC",
@@ -1423,11 +1457,13 @@ ht <- ComplexHeatmap::Heatmap(
 pdf("output/IPF/Low/TLS_markers.pdf", width = 8, height = 10)
 ComplexHeatmap::draw(ht, merge_legend = TRUE)
 dev.off()
+
 ```
 
 ## 27. Export for gene regulatory network analysis (SCENIC)
 
 ```{r}
+
 # Export the raw counts as a sparse matrix + gene/barcode lists, so they can
 # be imported by pySCENIC in the terminal.
 expr <- GetAssayData(IPF.L, assay = "RNA", layer = "counts")
@@ -1447,6 +1483,7 @@ write.table(colnames(expr),
   row.names = FALSE,
   col.names = FALSE
 )
+
 ```
 
 ## 28. Save the processed object

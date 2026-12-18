@@ -545,6 +545,123 @@ dev.off()
 ```
 
 
+```{r}
+
+library(dplyr)
+library(tidyr)
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+
+# close any graphics device left open
+while (!is.null(dev.list())) dev.off()
+
+# exclude the same cell types used throughout the project
+excluded_celltypes <- c(
+  "Glial Cells", "Neurons", "Immune Cells", "Melanocytes",
+  "Keratinocytes", "Endocrine Cells", "Smooth Muscle Cells",
+  "Plasma Cells"
+)
+meta_filtered <- Fu@meta.data %>%
+  filter(!General %in% excluded_celltypes)
+
+# count how many diseases share each cell type
+tab <- table(meta_filtered$General, meta_filtered$orig.ident)
+celltype_disease_table <- data.frame(
+  General    = rownames(tab),
+  n_diseases = rowSums(tab > 0),
+  diseases   = apply(tab > 0, 1, function(x) paste(colnames(tab)[x], collapse = ", ")),
+  row.names  = NULL
+)
+
+# keep only shared cell types (present in >=2 diseases)
+shared_celltypes <- celltype_disease_table$General[celltype_disease_table$n_diseases >= 2]
+write.csv(
+  celltype_disease_table[celltype_disease_table$n_diseases >= 2, ],
+  file = "output/Fusion/shared_celltype.csv",
+  row.names = FALSE
+)
+
+count_tbl_shared <- meta_filtered %>%
+  filter(General %in% shared_celltypes) %>%
+  dplyr::count(General, orig.ident) %>%
+  filter(n >= 2)
+
+count_mat_shared <- count_tbl_shared %>%
+  pivot_wider(names_from = orig.ident, values_from = n, values_fill = 0) %>%
+  as.data.frame()
+rownames(count_mat_shared) <- count_mat_shared$General
+count_mat_shared$General <- NULL
+count_mat_shared <- as.matrix(count_mat_shared)
+
+# percentage of cells per disease
+total_per_disease <- meta_filtered %>%
+  dplyr::count(orig.ident) %>%
+  tibble::deframe()
+total_per_disease <- total_per_disease[colnames(count_mat_shared)]
+percent_mat_shared <- round(sweep(count_mat_shared, 2, total_per_disease, FUN = "/") * 100, 1)
+
+# number of datasets in which each cell type is present
+n_datasets <- 9
+n_present <- rowSums(count_mat_shared > 0)
+col_presence <- colorRamp2(c(1, n_datasets), c("#DEEBF7", "#08306B"))
+
+presence_anno <- rowAnnotation(
+  presence = anno_simple(
+    n_present,
+    col = col_presence,
+    pch = as.character(n_present),
+    pt_gp = gpar(fontsize = 18, fontface = "bold",
+                 col = ifelse(n_present >= 6, "white", "black")),
+    width = unit(14, "mm")
+  ),
+  show_annotation_name = FALSE,
+  show_legend = FALSE
+)
+
+# heatmap
+max_pct <- max(percent_mat_shared)
+col_percent <- colorRamp2(
+  c(0, max_pct / 2, max_pct),
+  c("#FFF5F0", "#FB6A4A", "#99000D")
+)
+
+ht <- Heatmap(
+  percent_mat_shared,
+  name = "% of cells",
+  col = col_percent,
+  cluster_rows = FALSE,
+  cluster_columns = TRUE,
+  show_column_dend = FALSE,
+  left_annotation = presence_anno,
+  row_names_side = "right",
+  row_names_gp = gpar(fontsize = 18, fontface = "bold", col = "black"),
+  column_names_gp = gpar(fontsize = 18, fontface = "bold", col = "black"),
+  column_names_rot = 45,
+  rect_gp = gpar(col = "white", lwd = 2),
+  border = TRUE,
+  cell_fun = function(j, i, x, y, width, height, fill) {
+    v <- percent_mat_shared[i, j]
+    grid.text(v, x, y,
+              gp = gpar(fontsize = 16, fontface = "bold",
+                        col = ifelse(v > max_pct * 0.6, "white", "black")))
+  },
+  heatmap_legend_param = list(
+    title = "% of cells",
+    title_gp = gpar(fontsize = 16, fontface = "bold", col = "black"),
+    labels_gp = gpar(fontsize = 14, fontface = "bold", col = "black"),
+    legend_height = unit(50, "mm"),
+    grid_width = unit(7, "mm")
+  )
+)
+
+pdf("output/HEATMAP2.pdf", width = 13, height = 13)
+draw(ht, padding = unit(c(4, 4, 4, 4), "mm"))
+dev.off()
+
+```
+
+
 ## 9. UMAP colored by general cell type
 
 ```{r}
@@ -625,6 +742,7 @@ dev.off()
 
 cat("Saved: output/Fusion/General_cellType.pdf\n")
 ```
+
 
 ## 10. Correlation between diseases
 
@@ -752,6 +870,7 @@ ggsave("output/Fusion/celltype_counts.pdf", p, width = 9, height = 6.5, dpi = 30
 
 ```{r}
 
+###umap for presentation
 library(Seurat)
 library(ggplot2)
 library(patchwork)
@@ -811,1596 +930,89 @@ legend <- get_legend(
 fig <- wrap_plots(c(plots, list(wrap_elements(full = legend))), ncol = 5)
 ggsave("output/umaps_all.pdf", fig, width = 20, height = 10)
 
-```
-
-
-## 11. Shared pathways between diseases
-
-```{r}
-# 1. load per-disease pathway enrichment results
-MS <- read.csv("CCC/MS/output/PathwaysGO.csv")
-RA <- read.csv("CCC/RA/output/PathwaysGO.csv")
-SS <- read.csv("CCC/SS/output/PathwaysGO.csv")
-T1D <- read.csv("CCC/T1D/output/PathwaysGO.csv")
-SjD <- read.csv("CCC/SjD/output/PathwaysGO.csv")
-IPF.U <- read.csv("CCC/IPF/Upper/output/PathwaysGO.csv")
-IPF.L <- read.csv("CCC/IPF/Low/output/PathwaysGO.csv")
-SScILD.U <- read.csv("CCC/SScILD/Upper/output/PathwaysGO.csv")
-SScILD.L <- read.csv("CCC/SScILD/Low/output/PathwaysGO.csv")
-```
-
-```{r}
-# 2. significant pathways per disease
-MS.sig       <- MS[MS$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-RA.sig       <- RA[RA$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-SS.sig       <- SS[SS$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-T1D.sig      <- T1D[T1D$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-SjD.sig      <- SjD[SjD$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-IPF.U.sig    <- IPF.U[IPF.U$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-IPF.L.sig    <- IPF.L[IPF.L$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-SScILD.U.sig <- SScILD.U[SScILD.U$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-SScILD.L.sig <- SScILD.L[SScILD.L$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
-
-# 3. all unique term_id + term_name + source combinations
-all_terms <- unique(rbind(
-  MS.sig[, c("term_id", "term_name", "source")],
-  RA.sig[, c("term_id", "term_name", "source")],
-  SS.sig[, c("term_id", "term_name", "source")],
-  T1D.sig[, c("term_id", "term_name", "source")],
-  SjD.sig[, c("term_id", "term_name", "source")],
-  IPF.U.sig[, c("term_id", "term_name", "source")],
-  IPF.L.sig[, c("term_id", "term_name", "source")],
-  SScILD.U.sig[, c("term_id", "term_name", "source")],
-  SScILD.L.sig[, c("term_id", "term_name", "source")]
-))
-
-# 4. p-value lookup for a term in a disease (NA if not present)
-get_pval <- function(term_ids, disease_df) {
-  disease_df$p_value[match(term_ids, disease_df$term_id)]
-}
-
-# 5. presence/absence table
-shared <- data.frame(
-  term_id   = all_terms$term_id,
-  term_name = all_terms$term_name,
-  source    = all_terms$source,
-  MS        = all_terms$term_id %in% MS.sig$term_id,
-  RA        = all_terms$term_id %in% RA.sig$term_id,
-  SS        = all_terms$term_id %in% SS.sig$term_id,
-  T1D       = all_terms$term_id %in% T1D.sig$term_id,
-  SjD       = all_terms$term_id %in% SjD.sig$term_id,
-  IPF.U     = all_terms$term_id %in% IPF.U.sig$term_id,
-  IPF.L     = all_terms$term_id %in% IPF.L.sig$term_id,
-  SScILD.U  = all_terms$term_id %in% SScILD.U.sig$term_id,
-  SScILD.L  = all_terms$term_id %in% SScILD.L.sig$term_id
-)
-
-# 6. how many diseases share each pathway
-shared$n_diseases <- rowSums(shared[, 4:12])
-
-# 7. keep only pathways present in at least 2 diseases
-shared <- shared[shared$n_diseases >= 2, ]
-
-# 8. smallest p-value across all diseases
-shared$best_pval <- apply(
-  cbind(
-    get_pval(shared$term_id, MS.sig),
-    get_pval(shared$term_id, RA.sig),
-    get_pval(shared$term_id, SS.sig),
-    get_pval(shared$term_id, T1D.sig),
-    get_pval(shared$term_id, SjD.sig),
-    get_pval(shared$term_id, IPF.U.sig),
-    get_pval(shared$term_id, IPF.L.sig),
-    get_pval(shared$term_id, SScILD.U.sig),
-    get_pval(shared$term_id, SScILD.L.sig)
-  ),
-  1, function(x) min(x, na.rm = TRUE)
-)
-
-# 9. sort: most shared first, then most significant
-shared <- shared[order(-shared$n_diseases, shared$best_pval), ]
-
-write.csv(shared, "CCC/Fusion/output/shared_pathways.csv", row.names = FALSE)
-
-cat("Total shared pathways:", nrow(shared), "\n")
-cat("\nBreakdown by n_diseases:\n")
-print(table(shared$n_diseases))
-cat("\nBreakdown by source:\n")
-print(table(shared$source))
 
 ```
 
 
-
-```{r}
-library(ComplexHeatmap)
-library(circlize)
-library(grid)
-library(dplyr)
-
-disease_cols <- c("MS", "RA", "SS", "T1D", "SjD", "IPF.U", "IPF.L", "SScILD.U", "SScILD.L")
-
-shared <- shared %>%
-  mutate(
-    logpval = -log10(best_pval),
-    source_label = case_when(
-      grepl("^GO", term_id)   ~ "GO:BP",
-      grepl("^REAC", term_id) ~ "REAC",
-      TRUE ~ source
-    )
-  )
-
-top_n <- 20
-top_pathways <- shared %>%
-  arrange(desc(logpval)) %>%
-  slice_head(n = top_n) %>%
-  pull(term_name)
-
-sub <- shared %>% filter(term_name %in% top_pathways)
-
-presence_mat <- as.matrix(sub[, disease_cols])
-rownames(presence_mat) <- sub$term_name
-
-logpval_vec <- sub$logpval
-names(logpval_vec) <- sub$term_name
-
-mat <- presence_mat
-mode(mat) <- "numeric"
-for (pw in rownames(mat)) {
-  mat[pw, ] <- ifelse(presence_mat[pw, ], logpval_vec[pw], NA)
-}
-mat <- mat[top_pathways, , drop = FALSE]
-
-wrap_label <- function(x, width = 34) paste(strwrap(x, width = width), collapse = "\n")
-row_labels_wrapped <- sapply(seq_len(nrow(sub)), function(i) {
-  paste0("[", sub$source_label[i], "] ", wrap_label(sub$term_name[i]))
-})
-names(row_labels_wrapped) <- sub$term_name
-row_labels_wrapped <- row_labels_wrapped[top_pathways]
-
-col_fun <- colorRamp2(
-  c(0, max(logpval_vec, na.rm = TRUE)),
-  c("white", "#08306B")
-)
-
-n_rows <- nrow(mat)
-n_cols <- ncol(mat)
-
-n_lines_per_label <- sapply(row_labels_wrapped, function(x) length(strsplit(x, "\n")[[1]]))
-max_lines <- max(n_lines_per_label)
-mm_per_line <- 4.2
-row_height_mm <- max(8, max_lines * mm_per_line)
-
-ht <- Heatmap(
-  mat,
-  name = "-log10(best p-value)",
-  col = col_fun,
-  na_col = "grey90",
-  cluster_rows = FALSE,
-  cluster_columns = FALSE,
-  width = unit(n_cols * 10, "mm"),
-  height = unit(n_rows * row_height_mm, "mm"),
-  row_labels = row_labels_wrapped,
-  row_names_side = "right",
-  row_names_gp = gpar(fontsize = 10, fontface = "bold", col = "black"),
-  column_names_gp = gpar(fontsize = 10, fontface = "bold", col = "black"),
-  column_names_rot = 90,
-  row_names_max_width = max_text_width(row_labels_wrapped,
-                          gp = gpar(fontsize = 10, fontface = "bold")) + unit(4, "mm"),
-  rect_gp = gpar(col = "grey70", lwd = 0.6),
-  heatmap_legend_param = list(
-    title = "-log10(P)",
-    title_gp = gpar(fontsize = 11, fontface = "bold", col = "black"),
-    labels_gp = gpar(fontsize = 12, fontface = "bold", col = "black")
-  ),
-  border = TRUE
-)
-
-pdf("CCC/Fusion/output/Heatmap_pathways.pdf",
-    width  = 4 + n_cols * 0.4,
-    height = 2 + n_rows * (row_height_mm / 25.4),
-    useDingbats = FALSE)
-draw(ht, padding = unit(c(2, 2, 2, 6), "mm"), legend_gap = unit(1, "mm"))
-dev.off()
-
-```
-
-
-
-```{r}
-#Upset plot
-
-# upset plot of shared pathways
-library(UpSetR)
-library(grid)
-upset_list <- list(
-  MS       = MS.sig$term_id,
-  RA       = RA.sig$term_id,
-  SS       = SS.sig$term_id,
-  T1D      = T1D.sig$term_id,
-  SjD      = SjD.sig$term_id,
-  IPF.U    = IPF.U.sig$term_id,
-  IPF.L    = IPF.L.sig$term_id,
-  SScILD.U = SScILD.U.sig$term_id,
-  SScILD.L = SScILD.L.sig$term_id
-)
-
-pdf("CCC/Fusion/output/upset_.pdf",
-  width = 16,
-  height = 12,
-  onefile = FALSE
-)
-
-suppressWarnings(
-  upset(fromList(upset_list),
-    nsets = 9,
-    order.by = "freq",
-    decreasing = TRUE,
-    mb.ratio = c(0.6, 0.4),
-    text.scale = c(3, 2.5, 2.5, 2, 3.5, 2.2),
-    point.size = 6,
-    line.size = 1.5,
-    mainbar.y.label = "Number of Shared Pathways",
-    sets.x.label = "Pathways per Dataset",
-    main.bar.color = "#2166AC",
-    sets.bar.color = "#D6604D",
-    matrix.color = "#2166AC",
-    shade.color = "grey85",
-    shade.alpha = 0.4
-  )
-)
-
-# UpSetR has no fontface/bold argument anywhere in its API, so this finds
-# every text grob actually drawn on the device (via grid.ls) and bolds it
-# in place, AFTER the plot is drawn. None of the colors above are touched.
-bold_all_text_on_device <- function() {
-  gl <- grid.ls(print = FALSE, recursive = TRUE, grobs = TRUE, viewports = FALSE)
-  text_names <- unique(gl$name[gl$type == "text"])
-
-  n_ok <- 0
-  for (nm in text_names) {
-    ok <- tryCatch({
-      grid.edit(nm, gp = gpar(fontface = "bold"))
-      TRUE
-    }, error = function(e) FALSE)
-    if (ok) n_ok <- n_ok + 1
-  }
-  cat("Bolded", n_ok, "of", length(text_names), "text grobs found on the device\n")
-}
-bold_all_text_on_device()
-
-dev.off()
-
-
-```
-
-
-
-## 12. Shared interactions between diseases
-
-```{r}
-library(dplyr)
-
-# 1. load per-disease LIANA results
-MS       <- read.csv("CCC/MS/output/liana_filt.csv")
-RA       <- read.csv("CCC/RA/output/liana_filt.csv")
-SS       <- read.csv("CCC/SS/output/liana_filt.csv")
-T1D      <- read.csv("CCC/T1D/output/liana_filt.csv")
-SjD      <- read.csv("CCC/SjD/output/liana_filt.csv")
-SScILD.U <- read.csv("CCC/SScILD/Upper/output/liana_filt.csv")
-SScILD.L <- read.csv("CCC/SScILD/Low/output/liana_filt.csv")
-IPF.U    <- read.csv("CCC/IPF/Upper/output/liana_filt.csv")
-IPF.L    <- read.csv("CCC/IPF/Low/output/liana_filt.csv")
-diseases_list <- list(
-  MS = MS, RA = RA, SS = SS, T1D = T1D, SjD = SjD,
-  SScILD.U = SScILD.U, SScILD.L = SScILD.L,
-  IPF.U = IPF.U, IPF.L = IPF.L
-)
-
-# sanity check: every disease's file has the columns step 3 needs
-for (d in names(diseases_list)) {
-  cols <- names(diseases_list[[d]])
-  missing <- setdiff(c("ligand.complex", "receptor.complex", "magnitude_rank", "source", "target"), cols)
-  if (length(missing) > 0) {
-    cat("[WARNING]", d, "is missing columns:", paste(missing, collapse = ", "), "\n")
-    cat("  actual columns in", d, ":", paste(cols, collapse = ", "), "\n")
-  }
-}
-
-# 2. standardize cell type names in source/target
-celltype_rename_map <- c(
-  "Astrocytes" = "Glial Cells",
-  "Oligodendrocytes" = "Glial Cells",
-  "OPC" = "Glial Cells",
-  "Schwann Cells" = "Glial Cells",
-  "Neurons" = "Neurons",
-  "Endothelial Cells" = "Endothelial Cells",
-  "Arterial Endothelial" = "Endothelial Cells",
-  "Venous Endothelial" = "Endothelial Cells",
-  "Lymphatic Endothelial" = "Endothelial Cells",
-  "Capillary Endothelial" = "Endothelial Cells",
-  "Peribronchial Endothelial" = "Endothelial Cells",
-  "Macrophages" = "Mono/Mac",
-  "Monocytes" = "Mono/Mac",
-  "Myeloid Cells" = "Mono/Mac",
-  "Mono/Mac" = "Mono/Mac",
-  "Dendritic Cells" = "Mono/Mac",
-  "Plasmacytoid Dendritic" = "Mono/Mac",
-  "Microglia" = "Mono/Mac",
-  "Alveolar Cells" = "Epithelial Cells",
-  "Ciliated Cells" = "Epithelial Cells",
-  "Goblet Cells" = "Epithelial Cells",
-  "Basal Cells" = "Epithelial Cells",
-  "Secretory Cells" = "Epithelial Cells",
-  "Acinar Cells" = "Epithelial Cells",
-  "Ductal Cells" = "Epithelial Cells",
-  "Basal Keratinocyte" = "Keratinocytes",
-  "Suprabasal Keratinocyte" = "Keratinocytes",
-  "Alpha Cells" = "Endocrine Cells",
-  "Delta Cells" = "Endocrine Cells",
-  "CD4" = "CD4",
-  "CD8" = "CD8",
-  "B Cells" = "B Cells",
-  "Fibroblasts" = "Fibroblasts",
-  "Mast Cells" = "Mast Cells",
-  "Melanocytes" = "Melanocytes",
-  "Mural Cells" = "Mural Cells",
-  "Smooth Muscle Cells" = "Smooth Muscle Cells",
-  "Immune Cells" = "Immune Cells",
-  "NK Cells" = "NK Cells",
-  "Plasma Cells" = "Plasma Cells",
-  "Proliferating Cells" = "Proliferating Cells"
-)
-# extra mappings specific to the SjD annotation labels
-celltype_rename_map <- c(celltype_rename_map, c(
-  "Neuronal cells" = "Neurons",
-  "Lymphatic Endothelial cells" = "Endothelial Cells",
-  "CCL14 Venous Endothelial" = "Endothelial Cells",
-  "Endothelial Progenitors" = "Endothelial Cells",
-  "cDC1" = "Mono/Mac",
-  "cDC2" = "Mono/Mac",
-  "inflammatory cDC2" = "Mono/Mac",
-  "Mo-DC" = "Mono/Mac",
-  "M1 Macrophages" = "Mono/Mac",
-  "M2 Macrophages" = "Mono/Mac",
-  "Basal Epithelial cells" = "Epithelial Cells",
-  "Epithelial Progenitor cells" = "Epithelial Cells",
-  "Intercalated Ductal Epithelial cells" = "Epithelial Cells",
-  "Ionocytes" = "Epithelial Cells",
-  "Mucous Acinar Epithelial cells" = "Epithelial Cells",
-  "Myoepithelial cells" = "Epithelial Cells",
-  "Seromucous Acinar Epithelial cells" = "Epithelial Cells",
-  "Serous Acinar Epithelial cells" = "Epithelial Cells",
-  "Striated Ductal Epithelial cells" = "Epithelial Cells",
-  "Activated Treg cells" = "CD4",
-  "Resting Treg cells" = "CD4",
-  "Cytotoxic Th cells" = "CD4",
-  "DLGAP1+ Th cells" = "CD4",
-  "LTB+ Th17 cells" = "CD4",
-  "Memory Th cells" = "CD4",
-  "Migrating Th17 cells" = "CD4",
-  "Naive Tfh cells" = "CD4",
-  "Naive Th cells" = "CD4",
-  "Secretory Tph cells" = "CD4",
-  "Tph17" = "CD4",
-  "CD62L+ TPEx" = "CD8",
-  "CD8+ Tcm" = "CD8",
-  "CD8+ Tem" = "CD8",
-  "CD8+ Trm" = "CD8",
-  "Exhausted CD8+ T cells" = "CD8",
-  "Exhausted IEG CD8+ T cells" = "CD8",
-  "Infiltrating CD8+ T cells" = "CD8",
-  "Inflammatory CD8+ T cells" = "CD8",
-  "Naive CD8+ T cells" = "CD8",
-  "Recruited Activated CD8+ T cells" = "CD8",
-  "Recruiting Effector CD8+ Trm" = "CD8",
-  "GC B cells" = "B Cells",
-  "Naive B cells" = "B Cells",
-  "Immunofibroblasts" = "Fibroblasts",
-  "SPARC+ COL3A1+ Fibroblasts" = "Fibroblasts",
-  "Capillary pericytes" = "Mural Cells",
-  "Immunopericytes" = "Mural Cells",
-  "VSMC" = "Smooth Muscle Cells",
-  "gd-T cells" = "Immune Cells",
-  "ILCs" = "Immune Cells",
-  "CD16+ NK cells" = "NK Cells",
-  "CD27+ NK cells" = "NK Cells",
-  "CD56+ NK cells" = "NK Cells",
-  "IgA Plasma cells" = "Plasma Cells",
-  "IgG1 Plasma cells" = "Plasma Cells",
-  "IgG3/4 Plasma cells" = "Plasma Cells",
-  "IgM Plasma cells" = "Plasma Cells",
-  "TNF+ Plasma cells" = "Plasma Cells",
-  "Proliferating cells" = "Proliferating Cells"
-))
-rename_map_df <- data.frame(
-  CellType     = names(celltype_rename_map),
-  CellType_new = unname(celltype_rename_map),
-  stringsAsFactors = FALSE
-)
-rename_vec <- function(x, map_df) {
-  x <- gsub("(_[0-9]+)+$", "", x, perl = TRUE)
-  x <- trimws(gsub("[[:space:] ]+", " ", x, perl = TRUE))
-  idx <- match(x, map_df$CellType)
-  ifelse(is.na(idx), x, map_df$CellType_new[idx])
-}
-excluded_celltypes <- c("Glial Cells", "Neurons", "Immune Cells", "Melanocytes", "Keratinocytes", "Endocrine Cells", "Smooth Muscle Cells", "Plasma Cells")
-diseases_list <- lapply(diseases_list, function(df) {
-  df$source <- rename_vec(df$source, rename_map_df)
-  df$target <- rename_vec(df$target, rename_map_df)
-  df <- df[!(df$source %in% excluded_celltypes | df$target %in% excluded_celltypes), ]
-  df
-})
-
-# 3. build interaction column and combine all diseases
-all_data <- dplyr::bind_rows(lapply(names(diseases_list), function(d) {
-  df <- diseases_list[[d]]
-  df$disease <- d
-  df$interaction <- paste(df$ligand.complex, df$receptor.complex, sep = "^")
-  df
-}))
-stopifnot("`interaction` did not survive bind_rows - check the per-disease columns above" = "interaction" %in% names(all_data))
-cat("[checkpoint] all_data columns:", paste(names(all_data), collapse = ", "), "\n")
-cat("[checkpoint] all_data rows:", nrow(all_data), "\n")
-
-# 4. interactions present in at least 2 diseases
-shared_int <- all_data %>%
-  dplyr::group_by(interaction, ligand.complex, receptor.complex) %>%
-  dplyr::summarise(
-    n_diseases     = dplyr::n_distinct(disease),
-    best_magnitude = min(magnitude_rank, na.rm = TRUE),
-    .groups = "drop"
-  ) %>%
-  dplyr::filter(n_diseases >= 2) %>%
-  dplyr::arrange(dplyr::desc(n_diseases), best_magnitude)
-stopifnot("`interaction` missing from shared_int" = "interaction" %in% names(shared_int))
-cat("[checkpoint] shared_int columns:", paste(names(shared_int), collapse = ", "), "\n")
-cat("Total unique shared interactions:", nrow(shared_int), "\n")
-
-# 5. long format table
-long_int <- all_data %>%
-  dplyr::filter(interaction %in% shared_int$interaction) %>%
-  dplyr::group_by(interaction, ligand.complex, receptor.complex, disease) %>%
-  dplyr::slice_min(order_by = magnitude_rank, n = 1, with_ties = FALSE) %>%
-  dplyr::ungroup() %>%
-  dplyr::rename(best_magnitude = magnitude_rank) %>%
-  dplyr::left_join(
-    shared_int %>% dplyr::select(interaction, n_diseases, group_best = best_magnitude),
-    by = "interaction"
-  )
-stopifnot("`interaction` missing after left_join" = "interaction" %in% names(long_int))
-cat("[checkpoint] post-join columns:", paste(names(long_int), collapse = ", "), "\n")
-
-long_int <- long_int %>%
-  # order by the interaction's overall best score first, so rows belonging
-  # to the same interaction stay grouped, diseases ordered by own strength
-  dplyr::arrange(dplyr::desc(n_diseases), group_best, interaction, best_magnitude) %>%
-  dplyr::select(
-    interaction, ligand.complex, receptor.complex, n_diseases, best_magnitude,
-    disease, source, target
-  )
-
-# 6. blank out repeated ligand/receptor/n_diseases for readability
-interaction_id <- paste(long_int$ligand.complex, long_int$receptor.complex, sep = "_")
-is_duplicate <- duplicated(interaction_id)
-long_int$ligand.complex <- as.character(long_int$ligand.complex)
-long_int$receptor.complex <- as.character(long_int$receptor.complex)
-long_int$n_diseases <- as.character(long_int$n_diseases)
-long_int$ligand.complex[is_duplicate] <- ""
-long_int$receptor.complex[is_duplicate] <- ""
-long_int$n_diseases[is_duplicate] <- ""
-
-dir.create("CCC/Fusion/output", recursive = TRUE, showWarnings = FALSE)
-write.csv(long_int, "CCC/Fusion/output/shared_interactions_between_disease.csv", row.names = FALSE)
-long_int <- read.csv("CCC/Fusion/output/shared_interactions_between_disease.csv")
-
-```
-
-
-
-
 ```{r}
 
-library(dplyr)
-library(tidyr)
+### UMAP for presentation
+library(Seurat)
 library(ggplot2)
 library(patchwork)
+library(cowplot)
 
-disease_levels <- c("MS", "RA", "SS", "T1D", "SjD", "IPF.U", "IPF.L", "SScILD.U", "SScILD.L")
-
-celltype_cols <- c(
-  "B Cells"             = "gold",
-  "CD4"                 = "olivedrab2",
-  "CD8"                 = "tomato",
-  "NK Cells"            = "magenta",
-  "Mono/Mac"            = "darkblue",
-  "Mast Cells"          = "#FDBF6F",
-  "Proliferating Cells" = "#B15928",
-  "Endothelial Cells"   = "#E31A1C",
-  "Fibroblasts"         = "cyan",
-  "Mural Cells"         = "#1F78B4",
-  "Epithelial Cells"    = "mediumpurple2"
+# 1. colours (one distinct colour per cell type)
+cols <- c(
+  "Oligodendrocytes" = "aquamarine3", "Astrocytes" = "#17BECF",
+  "Microglia" = "cadetblue", "OPC" = "grey", "Neurons" = "#4B2EFF",
+  "Acinar Cells" = "coral1", "Alpha Cells" = "mediumorchid1",
+  "Ductal Cells" = "mistyrose3", "Delta Cells" = "#762A83",
+  "Basal Keratinocyte" = "#9467bd", "Suprabasal Keratinocyte" = "brown2",
+  "Smooth Muscle Cells" = "lightpink2", "Schwann Cells" = "plum3",
+  "Melanocytes" = "orangered4", "Secretory Cells" = "salmon3",
+  "Basal Cells" = "indianred3", "Ciliated Cells" = "saddlebrown",
+  "Alveolar Cells" = "aquamarine", "Goblet Cells" = "cornflowerblue",
+  "Endothelial Cells" = "#E31A1C", "Lymphatic Endothelial" = "darkorchid1",
+  "Arterial Endothelial" = "cadetblue3", "Venous Endothelial" = "chocolate1",
+  "Capillary Endothelial" = "#7f7f7f", "Peribronchial Endothelial" = "darkgoldenrod2",
+  "Fibroblasts" = "cyan", "Mural Cells" = "#1F78B4",
+  "CD4" = "olivedrab2", "CD8" = "tomato", "B Cells" = "gold",
+  "NK Cells" = "magenta", "Mast Cells" = "#FDBF6F",
+  "Macrophages" = "orangered", "Mono/Mac" = "darkorange3",
+  "Monocytes" = "#2ca02c", "Dendritic Cells" = "yellow3",
+  "Myeloid Cells" = "#c5b0d5", "Plasmacytoid Dendritic" = "peru",
+  "Plasma Cells" = "darkorchid4", "Proliferating Cells" = "#B15928"
 )
 
-top_n <- 15
-n_per_group <- ceiling(top_n / 2)
+# 2. datasets
+objs <- list(MS = MS, RA = RA, SS = SS, T1D = T1D, SjD = SjD,
+             IPF.U = IPF.U, IPF.L = IPF.L, SScILD.U = SScILD.U, SScILD.L = SScILD.L)
 
-shared_all_8_9 <- shared_int %>%
-  filter(n_diseases %in% c(8, 9)) %>%
-  mutate(lr = paste(ligand.complex, receptor.complex, sep = "^")) %>%
-  distinct(lr, .keep_all = TRUE) %>%
-  arrange(best_magnitude)
+# keep only cell types present in the data
+present <- unique(unlist(lapply(objs, function(o) as.character(o$Major_Celltype))))
+print(setdiff(present, names(cols)))   # cell types with no colour (should be empty)
+cols <- cols[names(cols) %in% present]
 
-cat("Total DISTINCT interactions present in 8-9 diseases:", nrow(shared_all_8_9), "\n")
-print(table(shared_all_8_9$n_diseases))
+# pick the harmony UMAP when available
+pick_red <- function(o) {
+  r <- grep("umap|uharmony", Reductions(o), ignore.case = TRUE, value = TRUE)
+  h <- grep("harmony", r, ignore.case = TRUE, value = TRUE)
+  if (length(h)) h[1] else r[1]
+}
 
-top_9 <- shared_all_8_9 %>%
-  filter(n_diseases == 9) %>%
-  slice_head(n = n_per_group)
-top_8 <- shared_all_8_9 %>%
-  filter(n_diseases == 8) %>%
-  slice_head(n = n_per_group)
+# 3. one square UMAP per disease
+umap_theme <- theme(plot.title = element_text(hjust = 0.5, size = 35, face = "bold"),
+                    aspect.ratio = 1)
 
-shared_8_9 <- bind_rows(top_9, top_8) %>% arrange(desc(n_diseases), best_magnitude)
+plots <- lapply(names(objs), function(n) {
+  DimPlot(objs[[n]], reduction = pick_red(objs[[n]]), group.by = "Major_Celltype",
+          cols = cols, pt.size = 1, raster = FALSE) +
+    ggtitle(n) + NoAxes() + NoLegend() + umap_theme
+})
 
-cat(
-  "Keeping", nrow(top_9), "pairs present in all 9 diseases,",
-  nrow(top_8), "pairs present in 8 diseases (", nrow(shared_8_9), "total)\n"
+# 4. shared legend on the right
+legend_df <- data.frame(x = 1, y = 1, ct = factor(names(cols), levels = names(cols)))
+legend <- get_legend(
+  ggplot(legend_df, aes(x, y, colour = ct)) + geom_point() +
+    scale_color_manual(values = cols, name = NULL) +
+    guides(colour = guide_legend(ncol = 2, override.aes = list(size = 12))) +
+    theme(legend.text = element_text(size = 30, face = "bold"),
+          legend.key.size = unit(12, "mm"),
+          legend.key.spacing.y = unit(3, "mm"),
+          legend.position = "right")
 )
 
-top_lr <- shared_8_9$lr
-stopifnot(!any(duplicated(top_lr)))
+# 5. combine and save
+fig <- wrap_plots(plots, ncol = 3) | wrap_elements(full = legend)
+fig <- fig + plot_layout(widths = c(3, 1.4))
 
-lr_disease <- all_data %>%
-  mutate(lr = paste(ligand.complex, receptor.complex, sep = "^")) %>%
-  filter(lr %in% top_lr) %>%
-  group_by(lr, ligand.complex, receptor.complex, disease) %>%
-  slice_min(order_by = magnitude_rank, n = 1, with_ties = FALSE) %>%
-  ungroup() %>%
-  mutate(
-    lr      = factor(lr, levels = rev(top_lr)),
-    disease = factor(disease, levels = disease_levels),
-    score   = -log10(magnitude_rank)
-  )
+ggsave("output/umaps_all2.pdf", fig, width = 36, height = 24)
 
-cat(
-  "Rows in lr_disease (should be up to", length(top_lr), "LR pairs x 8-9 diseases each):",
-  nrow(lr_disease), "\n"
-)
-
-stopifnot(!any(duplicated(paste(lr_disease$lr, lr_disease$disease))))
-
-lr_disease_snd <- lr_disease %>% mutate(celltype = source)
-lr_disease_rcv <- lr_disease %>% mutate(celltype = target)
-
-score_range <- range(lr_disease$score, na.rm = TRUE)
-score_breaks <- seq(score_range[1], score_range[2], length.out = 5)
-magnitude_labels <- signif(10^(-score_breaks), 2)
-
-shared_size_scale <- scale_size(
-  name   = "magnitude_rank\n(smaller = stronger)",
-  range  = c(1, 6),
-  limits = score_range,
-  breaks = score_breaks,
-  labels = as.character(magnitude_labels)
-)
-
-dummy_celltype <- data.frame(
-  celltype = factor(names(celltype_cols), levels = names(celltype_cols)),
-  disease  = lr_disease_snd$disease[1],
-  lr       = lr_disease_snd$lr[1]
-)
-
-p_snd <- ggplot(lr_disease_snd, aes(x = disease, y = lr)) +
-  geom_point(aes(size = score, color = celltype),
-    show.legend = c(size = TRUE, colour = FALSE)
-  ) +
-  geom_point(
-    data = dummy_celltype,
-    aes(x = disease, y = lr, color = celltype),
-    size = 5, alpha = 0, inherit.aes = FALSE
-  ) +
-  scale_color_manual(values = celltype_cols, limits = names(celltype_cols), drop = FALSE) +
-  shared_size_scale +
-  guides(
-    size  = guide_legend(order = 1),
-    color = guide_legend(order = 2, override.aes = list(alpha = 1, size = 5))
-  ) +
-  theme_bw() +
-  theme(
-    axis.text.x = element_text(angle = 90, hjust = 1, size = 16, face = "bold", color = "black"),
-    axis.text.y = element_text(size = 18, face = "bold", color = "black"),
-    axis.title  = element_text(size = 14, face = "bold", color = "black"),
-    plot.title  = element_text(size = 16, face = "bold", color = "black")
-  ) +
-  labs(
-    x = "Disease", y = "Ligand-Receptor pair",
-    color = "Cell type",
-    title = "Senders"
-  )
-
-p_rcv <- ggplot(lr_disease_rcv, aes(
-  x = disease, y = lr,
-  size = score, color = celltype
-)) +
-  geom_point() +
-  scale_color_manual(
-    values = celltype_cols, limits = names(celltype_cols),
-    drop = FALSE, guide = "none"
-  ) +
-  scale_y_discrete(position = "right") +
-  shared_size_scale +
-  guides(size = guide_legend(order = 1)) +
-  theme_bw() +
-  theme(
-    axis.text.x = element_text(angle = 90, hjust = 1, size = 16, face = "bold", color = "black"),
-    axis.text.y = element_text(size = 16, face = "bold", color = "black"),
-    axis.title  = element_text(size = 14, face = "bold", color = "black"),
-    plot.title  = element_text(size = 16, face = "bold", color = "black")
-  ) +
-  labs(
-    x = "Disease", y = "Ligand-Receptor pair",
-    color = "Cell type",
-    title = "Receivers"
-  )
-
-final_plot <- (p_snd | p_rcv) +
-  plot_layout(guides = "collect") &
-  theme(
-    legend.position = "right",
-    legend.title = element_text(size = 14, face = "bold", color = "black"),
-    legend.text  = element_text(size = 13, face = "bold", color = "black")
-  )
-
-dir.create("CCC/Fusion/output", recursive = TRUE, showWarnings = FALSE)
-
-plot_height <- max(10, length(top_lr) * 0.22)
-cat("Number of LR pairs:", length(top_lr), "| plot height:", plot_height, "inches\n")
-
-ggsave("CCC/Fusion/output/shared_interactions_diseases.pdf",
-  final_plot,
-  width = 18, height = plot_height, limitsize = FALSE
-)
-
+  
 ```
 
-
-## 13. Upset plot of shared interactions
-
-```{r}
-
-library(UpSetR)
-library(grid)
-
-interaction_list <- lapply(split(all_data$interaction, all_data$disease), unique)
-
-cat("Interactions per disease:\n")
-print(sapply(interaction_list, length))
-
-bold_all_text_on_device <- function() {
-  gl <- grid.ls(print = FALSE, recursive = TRUE, grobs = TRUE, viewports = FALSE)
-  text_names <- unique(gl$name[gl$type == "text"])
-  n_ok <- 0
-  for (nm in text_names) {
-    ok <- tryCatch({
-      grid.edit(nm, gp = gpar(fontface = "bold"))
-      TRUE
-    }, error = function(e) FALSE)
-    if (ok) n_ok <- n_ok + 1
-  }
-  cat("Bolded", n_ok, "of", length(text_names), "text grobs\n")
-}
-
-pdf("CCC/Fusion/output/upset_plot_shared_interactions.pdf",
-    width = 16, height = 12, onefile = FALSE)
-
-suppressWarnings(
-  upset(fromList(interaction_list),
-    nsets        = length(interaction_list),
-    order.by     = "freq",
-    decreasing   = TRUE,
-    mb.ratio     = c(0.6, 0.4),
-    text.scale   = c(3, 2.5, 2.5, 2, 3.5, 2.2),
-    point.size   = 6,
-    line.size    = 1.5,
-    mainbar.y.label = "Number of Shared Interactions",
-    sets.x.label    = "Interactions per Dataset",
-    main.bar.color  = "#2166AC",
-    sets.bar.color  = "#D6604D",
-    matrix.color    = "#2166AC",
-    shade.color     = "grey85",
-    shade.alpha     = 0.4
-  )
-)
-
-bold_all_text_on_device()
-dev.off()
- 
-```
-
-
-## 14. GRN - shared and unique regulons between diseases
-
-```{r}
-library(dplyr)
-library(tidyr)
-
-# 1. load Regulon Specificity Score (RSS) tables per disease
-rss_MS       <- read.csv("GRN_SCENIC/MS/output/rss_cellType.csv")
-rss_RA       <- read.csv("GRN_SCENIC/RA/output/rss_cellType.csv")
-rss_SS       <- read.csv("GRN_SCENIC/SS/output/rss_cellType.csv")
-rss_T1D      <- read.csv("GRN_SCENIC/T1D/output/rss_cellType.csv")
-rss_SjD      <- read.csv("GRN_SCENIC/SjD/output/rss_cellType.csv")
-rss_IPF.U    <- read.csv("GRN_SCENIC/IPF/Upper/output/rss_cellType.csv")
-rss_IPF.L    <- read.csv("GRN_SCENIC/IPF/Low/output/rss_cellType.csv")
-rss_SScILD.U <- read.csv("GRN_SCENIC/SScILD/Upper/output/rss_cellType.csv")
-rss_SScILD.L <- read.csv("GRN_SCENIC/SScILD/Low/output/rss_cellType.csv")
-
-# 2. clean TF column names (pySCENIC "(+)" becomes "..." when read into R)
-clean_tf_names <- function(df) {
-  names(df) <- gsub("\\.+$", "", names(df))
-  names(df)[1] <- "CellType"
-  df
-}
-rss_list <- list(
-  MS           = clean_tf_names(rss_MS),
-  RA           = clean_tf_names(rss_RA),
-  SS           = clean_tf_names(rss_SS),
-  T1D          = clean_tf_names(rss_T1D),
-  SjD          = clean_tf_names(rss_SjD),
-  IPF.Upper    = clean_tf_names(rss_IPF.U),
-  IPF.Low      = clean_tf_names(rss_IPF.L),
-  SScILD.Upper = clean_tf_names(rss_SScILD.U),
-  SScILD.Low   = clean_tf_names(rss_SScILD.L)
-)
-
-# 3. standardize cell type names to the categories used throughout the project
-celltype_rename_map <- c(
-  "Astrocytes"                = "Glial Cells",
-  "Oligodendrocytes"          = "Glial Cells",
-  "OPC"                       = "Glial Cells",
-  "Schwann Cells"             = "Glial Cells",
-  "Neurons"                   = "Neurons",
-  "Endothelial Cells"         = "Endothelial Cells",
-  "Arterial Endothelial"      = "Endothelial Cells",
-  "Venous Endothelial"        = "Endothelial Cells",
-  "Lymphatic Endothelial"     = "Endothelial Cells",
-  "Capillary Endothelial"     = "Endothelial Cells",
-  "Peribronchial Endothelial" = "Endothelial Cells",
-  "Macrophages"                = "Mono/Mac",
-  "Monocytes"                  = "Mono/Mac",
-  "Myeloid Cells"              = "Mono/Mac",
-  "Mono/Mac"                   = "Mono/Mac",
-  "Dendritic Cells"            = "Mono/Mac",
-  "Plasmacytoid Dendritic"     = "Mono/Mac",
-  "Microglia"                  = "Mono/Mac",
-  "Alveolar Cells"             = "Epithelial Cells",
-  "Ciliated Cells"             = "Epithelial Cells",
-  "Goblet Cells"                = "Epithelial Cells",
-  "Basal Cells"                 = "Epithelial Cells",
-  "Secretory Cells"             = "Epithelial Cells",
-  "Acinar Cells"                = "Epithelial Cells",
-  "Ductal Cells"                = "Epithelial Cells",
-  "Basal Keratinocyte"          = "Keratinocytes",
-  "Suprabasal Keratinocyte"     = "Keratinocytes",
-  "Alpha Cells"                  = "Endocrine Cells",
-  "Delta Cells"                  = "Endocrine Cells",
-  "CD4"                  = "CD4",
-  "CD8"                  = "CD8",
-  "B Cells"              = "B Cells",
-  "Fibroblasts"          = "Fibroblasts",
-  "Mast Cells"           = "Mast Cells",
-  "Melanocytes"          = "Melanocytes",
-  "Mural Cells"          = "Mural Cells",
-  "Smooth Muscle Cells"  = "Smooth Muscle Cells",
-  "Immune Cells"         = "Immune Cells",
-  "NK Cells"             = "NK Cells",
-  "Plasma Cells"         = "Plasma Cells",
-  "Proliferating Cells"  = "Proliferating Cells"
-)
-rename_map_df <- data.frame(
-  CellType     = names(celltype_rename_map),
-  CellType_new = unname(celltype_rename_map),
-  stringsAsFactors = FALSE
-)
-rename_celltypes <- function(df, map_df) {
-  df$CellType <- trimws(gsub("[[:space:] ]+", " ", df$CellType, perl = TRUE))
-  idx <- match(df$CellType, map_df$CellType)
-  df$CellType <- ifelse(is.na(idx), df$CellType, map_df$CellType_new[idx])
-  df
-}
-rss_list <- lapply(rss_list, rename_celltypes, map_df = rename_map_df)
-
-# 4. combine all diseases into one long table: CellType, TF, RSS, disease
-rss_combined <- dplyr::bind_rows(lapply(names(rss_list), function(d) {
-  df <- rss_list[[d]]
-  df_long <- df %>% tidyr::pivot_longer(-CellType, names_to = "TF", values_to = "RSS")
-  df_long$disease <- d
-  df_long
-}))
-stopifnot("`TF` missing from rss_combined right after pivot_longer" = "TF" %in% names(rss_combined))
-cat("[checkpoint] rss_combined columns:", paste(names(rss_combined), collapse = ", "), "\n")
-cat("rss_combined built with", nrow(rss_combined), "rows\n")
-
-# 5. for each TF in each disease, keep only the top cell type by RSS
-# (RSS = how exclusively a TF's activity is concentrated in one cell type)
-excluded_celltypes <- c("Glial Cells", "Neurons", "Immune Cells", "Melanocytes", "Keratinocytes", "Endocrine Cells", "Smooth Muscle Cells", "Plasma Cells")
-dominant_celltype_per_TF_disease <- rss_combined %>%
-  dplyr::filter(!CellType %in% excluded_celltypes) %>%
-  dplyr::group_by(disease, TF) %>%
-  dplyr::slice_max(order_by = RSS, n = 1, with_ties = FALSE) %>%
-  dplyr::ungroup() %>%
-  dplyr::select(TF, disease, CellType, RSS)
-stopifnot("`TF` missing from dominant_celltype_per_TF_disease" = "TF" %in% names(dominant_celltype_per_TF_disease))
-cat("[checkpoint] dominant_celltype_per_TF_disease columns:", paste(names(dominant_celltype_per_TF_disease), collapse = ", "), "\n")
-
-# 6. diseases each TF is present in
-diseases_per_TF <- dominant_celltype_per_TF_disease %>%
-  dplyr::group_by(TF) %>%
-  dplyr::summarise(
-    n_diseases = dplyr::n_distinct(disease),
-    diseases   = paste(sort(unique(disease)), collapse = ", "),
-    .groups = "drop"
-  )
-stopifnot("`TF` missing from diseases_per_TF" = "TF" %in% names(diseases_per_TF))
-cat("[checkpoint] diseases_per_TF columns:", paste(names(diseases_per_TF), collapse = ", "), "\n")
-
-# 7. best (highest) RSS score for each TF across all diseases it appears in
-best_rss_per_TF <- dominant_celltype_per_TF_disease %>%
-  dplyr::group_by(TF) %>%
-  dplyr::slice_max(order_by = RSS, n = 1, with_ties = FALSE) %>%
-  dplyr::ungroup() %>%
-  dplyr::select(TF, best_disease = disease, Best_RSS = RSS)
-stopifnot("`TF` missing from best_rss_per_TF" = "TF" %in% names(best_rss_per_TF))
-cat("[checkpoint] best_rss_per_TF columns:", paste(names(best_rss_per_TF), collapse = ", "), "\n")
-tf_summary <- diseases_per_TF %>%
-  dplyr::left_join(best_rss_per_TF, by = "TF")
-cat("[checkpoint] tf_summary columns:", paste(names(tf_summary), collapse = ", "), "\n")
-
-# 8. shared (>=2 diseases) vs unique (1 disease) regulons
-shared_final <- tf_summary %>%
-  dplyr::filter(n_diseases >= 2) %>%
-  dplyr::transmute(TF, Diseases = diseases, Best_RSS = round(Best_RSS, 2)) %>%
-  dplyr::arrange(TF)
-unique_final <- tf_summary %>%
-  dplyr::filter(n_diseases == 1) %>%
-  dplyr::transmute(TF, Disease = diseases, Best_RSS = round(Best_RSS, 2)) %>%
-  dplyr::arrange(TF)
-cat("shared_final built with", nrow(shared_final), "rows\n")
-cat("unique_final built with", nrow(unique_final), "rows\n")
-
-# 9. combine cell type and score into one text value per disease, e.g. "CD4: 0.90"
-celltype_score_combined <- dominant_celltype_per_TF_disease %>%
-  dplyr::mutate(CellType_Score = paste0(CellType, ": ", round(RSS, 2))) %>%
-  dplyr::select(TF, disease, CellType_Score) %>%
-  tidyr::pivot_wider(names_from = disease, values_from = CellType_Score)
-
-# 10. merge with the shared and unique TF tables
-final_table_shared <- shared_final %>%
-  dplyr::left_join(celltype_score_combined, by = "TF")
-final_table_unique <- unique_final %>%
-  dplyr::left_join(celltype_score_combined, by = "TF")
-cat("Shared regulons table rows:", nrow(final_table_shared), "\n")
-cat("Unique regulons table rows:", nrow(final_table_unique), "\n")
-
-dir.create("output/Fusion", recursive = TRUE, showWarnings = FALSE)
-write.csv(final_table_shared, "output/Fusion/shared_regulons_dominant_celltype.csv", row.names = FALSE)
-write.csv(final_table_unique, "output/Fusion/unique_regulons_dominant_celltype.csv", row.names = FALSE)
-final_table_unique <- read.csv("output/Fusion/unique_regulons_dominant_celltype.csv")
-final_table_shared <- read.csv("output/Fusion/shared_regulons_dominant_celltype.csv")
-
-```
-
-
-```{r}
-# plot: top 40 shared regulons, cell type + RSS score per disease
-library(dplyr)
-library(tidyr)
-library(ComplexHeatmap)
-library(circlize)
-library(grid)
-
-# top 40 TFs by Best_RSS, regulons present in ALL diseases sorted first
-top_n <- 40
-final_table_top <- final_table_shared %>%
-  arrange(desc(Best_RSS)) %>%
-  slice_head(n = top_n) %>%
-  mutate(n_diseases = lengths(strsplit(Diseases, ",\\s*"))) %>%
-  arrange(desc(n_diseases), desc(Best_RSS))
-
-names(final_table_top)[names(final_table_top) == "IPF.Upper"] <- "IPF.U"
-names(final_table_top)[names(final_table_top) == "IPF.Low"] <- "IPF.L"
-names(final_table_top)[names(final_table_top) == "SScILD.Upper"] <- "SScILD.U"
-names(final_table_top)[names(final_table_top) == "SScILD.Low"] <- "SScILD.L"
-
-disease_cols <- c(
-  "MS", "RA", "SS", "T1D", "SjD", "IPF.U", "IPF.L",
-  "SScILD.U", "SScILD.L"
-)
-
-# parse "CellType: Score" text into separate matrices
-parse_celltype <- function(x) {
-  sapply(strsplit(x, ": "), function(v) if (length(v) == 2) v[1] else NA)
-}
-parse_score <- function(x) {
-  sapply(strsplit(x, ": "), function(v) if (length(v) == 2) as.numeric(v[2]) else NA)
-}
-
-markers_present <- final_table_top$TF
-dom_ct_mat <- matrix(NA,
-  nrow = length(markers_present), ncol = length(disease_cols),
-  dimnames = list(markers_present, disease_cols)
-)
-score_mat <- matrix(NA,
-  nrow = length(markers_present), ncol = length(disease_cols),
-  dimnames = list(markers_present, disease_cols)
-)
-
-for (dcol in disease_cols) {
-  dom_ct_mat[, dcol] <- parse_celltype(final_table_top[[dcol]])
-  score_mat[, dcol] <- parse_score(final_table_top[[dcol]])
-}
-
-celltype_cols <- c(
-  "B Cells"             = "gold",
-  "CD4"                 = "olivedrab2",
-  "CD8"                 = "tomato",
-  "NK Cells"            = "magenta",
-  "Mono/Mac"            = "darkblue",
-  "Mast Cells"          = "#FDBF6F",
-  "Proliferating Cells" = "#B15928",
-  "Endothelial Cells"   = "#E31A1C",
-  "Fibroblasts"         = "cyan",
-  "Mural Cells"         = "#1F78B4",
-  "Epithelial Cells"    = "mediumpurple2"
-)
-
-# defensive: strip stray backticks/newlines that broke color parsing before
-celltype_cols <- trimws(gsub("[`\r\n]", "", celltype_cols))
-names(celltype_cols) <- c(
-  "B Cells", "CD4", "CD8", "NK Cells", "Mono/Mac",
-  "Mast Cells", "Proliferating Cells", "Endothelial Cells",
-  "Fibroblasts", "Mural Cells", "Epithelial Cells"
-)
-
-stopifnot(all(grepl("^(#[0-9A-Fa-f]{6}|[a-zA-Z]+[0-9]*)$", celltype_cols)))
-
-cluster_mat <- score_mat
-cluster_mat[is.na(cluster_mat)] <- 0
-
-present_celltypes <- intersect(names(celltype_cols), unique(na.omit(as.vector(dom_ct_mat))))
-
-# bubble = solid color sized by RSS; a grey "x" marks a TF absent in that
-# disease - the "x" stays grey on purpose (it's the same "not present"
-# marker color used in the absent-legend below), only the LABEL text
-# (row/column names, legend titles/labels) is switched to black + bold
-cell_fun <- function(j, i, x, y, w, h, fill) {
-  ct <- dom_ct_mat[i, j]
-  if (is.na(ct)) {
-    grid::grid.text(
-      "x",
-      x = x, y = y,
-      gp = grid::gpar(col = "grey60", fontsize = 9, fontface = "bold")
-    )
-    return(invisible(NULL))
-  }
-  sc <- score_mat[i, j]
-  grid::grid.circle(
-    x = x, y = y,
-    r = sc * 0.42 * min(grid::unit.c(w, h)),
-    gp = grid::gpar(fill = celltype_cols[ct], col = celltype_cols[ct])
-  )
-}
-
-ht <- Heatmap(
-  cluster_mat,
-  name = "blank",
-  col = colorRamp2(c(0, 1), c("white", "white")),
-  rect_gp = gpar(type = "none"),
-  cell_fun = cell_fun,
-  show_heatmap_legend = FALSE,
-  row_names_gp = gpar(fontsize = 9, fontface = "bold", col = "black"),
-  column_names_gp = gpar(fontsize = 10, fontface = "bold", col = "black"),
-  column_names_rot = 90,
-  # reserves enough room below the heatmap for the full, rotated disease
-  # names (column_names_rot = 90 makes them run vertically downward) -
-  # without this, ComplexHeatmap can size that area too tight for the
-  # longest name (e.g. "SScILD.U"), and it gets clipped at the page edge
-  column_names_max_height = max_text_width(
-    colnames(cluster_mat),
-    gp = gpar(fontsize = 10, fontface = "bold")
-  ) + unit(4, "mm"),
-  border = TRUE,
-  cluster_rows = TRUE,
-  cluster_columns = TRUE,
-  clustering_distance_rows = "euclidean",
-  clustering_distance_columns = "euclidean",
-  clustering_method_rows = "ward.D2",
-  clustering_method_columns = "ward.D2",
-  show_row_dend = TRUE,
-  show_column_dend = TRUE,
-  row_dend_width = unit(10, "mm"),
-  column_dend_height = unit(8, "mm"),
-  row_gap = unit(0.5, "mm"),
-  width = unit(ncol(cluster_mat) * 9, "mm"),
-  height = unit(nrow(cluster_mat) * 5, "mm")
-)
-
-lgd_celltype <- Legend(
-  labels = present_celltypes,
-  legend_gp = gpar(fill = celltype_cols[present_celltypes]),
-  title = "cell type",
-  title_gp = gpar(fontsize = 10, fontface = "bold", col = "black"),
-  labels_gp = gpar(fontsize = 9, fontface = "bold", col = "black")
-)
-
-size_breaks <- c(0.2, 0.4, 0.6, 0.8, 1.0)
-lgd_size <- Legend(
-  labels = as.character(size_breaks),
-  title = "RSS score",
-  type = "points",
-  pch = 16,
-  size = unit(size_breaks * 0.42 * 4, "mm"),
-  legend_gp = gpar(col = "grey40", fill = "grey70"),
-  title_gp = gpar(fontsize = 10, fontface = "bold", col = "black"),
-  labels_gp = gpar(fontsize = 9, fontface = "bold", col = "black")
-)
-
-lgd_absent <- Legend(
-  labels = "Not present",
-  type = "points",
-  pch = 4,
-  legend_gp = gpar(col = "grey60", fontsize = 9),
-  title = "",
-  labels_gp = gpar(fontsize = 9, fontface = "bold", col = "black")
-)
-
-draw(ht,
-  annotation_legend_list = list(lgd_celltype, lgd_size, lgd_absent),
-  heatmap_legend_side = "right", annotation_legend_side = "right"
-)
-
-plot_w <- 9
-# a bit of extra height reserved specifically for the rotated column
-# (disease) names at the bottom, which were getting cut off at the page
-# edge before
-plot_h <- max(8, top_n * 0.22) + 1.2
-
-pdf("output/Fusion/shared_regulons_top40.pdf", width = plot_w, height = plot_h)
-draw(ht,
-  annotation_legend_list = list(lgd_celltype, lgd_size, lgd_absent),
-  heatmap_legend_side = "right", annotation_legend_side = "right",
-  # extra bottom padding (first value) to give the vertical disease-name
-  # text room to breathe before the page edge
-  padding = unit(c(8, 2, 2, 2), "mm")
-)
-dev.off()
-
-```
-
-
-## 15. Shared regulons vs TLS target genes
-
-```{r}
-# 1. count, for each shared TF, how many TLS-list genes it targets
-library(dplyr)
-library(purrr)
-library(tidyr)
-
-parse_target_genes <- function(x) {
-  if (is.na(x) || x == "") {
-    return(character(0))
-  }
-  m <- gregexpr("(?<=\\(')[^']+(?=')", x, perl = TRUE)
-  regmatches(x, m)[[1]]
-}
-
-load_disease_regulons <- function(folder_parts, label) {
-  path <- file.path(
-    "GRN_SCENIC", do.call(file.path, as.list(folder_parts)),
-    "output", "regulons.csv"
-  )
-  df <- read.csv(path, skip = 1, header = TRUE)
-  names(df)[1:2] <- c("TF", "MotifID")
-  df %>%
-    dplyr::filter(TargetGenes != "") %>%
-    dplyr::transmute(TF, target = purrr::map(TargetGenes, parse_target_genes)) %>%
-    tidyr::unnest(target) %>%
-    dplyr::distinct(TF, target) %>%
-    dplyr::mutate(disease = label)
-}
-
-disease_paths <- list(
-  MS       = "MS",
-  RA       = "RA",
-  SS       = "SS",
-  T1D      = "T1D",
-  SjD      = "SjD",
-  IPF.U    = c("IPF", "Upper"),
-  IPF.L    = c("IPF", "Low"),
-  SScILD.U = c("SScILD", "Upper"),
-  SScILD.L = c("SScILD", "Low")
-)
-
-regulon_list <- list()
-for (label in names(disease_paths)) {
-  cat("loading:", label, "... ")
-  result <- tryCatch(load_disease_regulons(disease_paths[[label]], label),
-    error = function(e) e
-  )
-  if (inherits(result, "error")) {
-    cat("FAILED -", conditionMessage(result), "\n")
-  } else {
-    cat("ok,", nrow(result), "rows\n")
-    regulon_list[[label]] <- result
-  }
-}
-regulon_long <- dplyr::bind_rows(regulon_list)
-cat("\ntotal rows:", nrow(regulon_long), "\n")
-cat("diseases loaded:", paste(unique(regulon_long$disease), collapse = ", "), "\n")
-
-# which TLS genes are targets of the shared regulons
-library(dplyr)
-library(tidyr)
-library(purrr)
-library(ggplot2)
-library(stringr)
-
-final_table_shared <- read.csv("output/Fusion/shared_regulons_dominant_celltype.csv")
-
-core_threshold <- 6
-tf_disease_counts <- regulon_long %>%
-  dplyr::distinct(TF, disease) %>%
-  dplyr::count(TF, name = "n_diseases")
-core_tfs <- tf_disease_counts %>%
-  dplyr::filter(n_diseases >= core_threshold) %>%
-  dplyr::pull(TF)
-cat("core_tfs (>=", core_threshold, "diseases, from regulon_long):", length(core_tfs), "TFs\n")
-
-disease_cols <- c(
-  "IPF.Low", "IPF.Upper", "MS", "RA", "SS",
-  "SScILD.Low", "SScILD.Upper", "SjD", "T1D"
-)
-celltype_long <- final_table_shared %>%
-  tidyr::pivot_longer(
-    cols = dplyr::all_of(disease_cols),
-    names_to = "disease", values_to = "cell_rss"
-  ) %>%
-  dplyr::filter(!is.na(cell_rss), cell_rss != "") %>%
-  dplyr::mutate(
-    CellType = stringr::str_extract(cell_rss, "^[^:]+"),
-    RSS      = as.numeric(stringr::str_extract(cell_rss, "[0-9.]+$"))
-  ) %>%
-  dplyr::select(TF, disease, CellType, RSS)
-
-dominant_celltype_per_TF <- celltype_long %>%
-  dplyr::group_by(TF) %>%
-  dplyr::slice_max(order_by = RSS, n = 1, with_ties = FALSE) %>%
-  dplyr::ungroup() %>%
-  dplyr::select(TF, dominant_celltype = CellType, dominant_RSS = RSS)
-cat("dominant cell type recovered for", nrow(dominant_celltype_per_TF), "TFs\n")
-
-stopifnot("regulon_long not found - run the loader first" = exists("regulon_long"))
-
-# TLS marker groups
-germinal_center <- c(
-  "AID", "BCL6", "PAX5", "CD40LG", "AICDA", "MYC",
-  "IRF8", "S1PR2", "ICOS", "CXCR4", "CXCR5"
-)
-inflammation <- c(
-  "TNF", "IL1B", "IL6", "IL7", "IL8", "IL12", "IL17",
-  "IFNG", "TGFB", "CCL2", "CCL3", "CCL4", "CCL5",
-  "ICAM1", "VCAM1", "SELE"
-)
-lymphoid_chemokines <- c(
-  "CXCL13", "CCL21", "CCL19", "CXCL12",
-  "CXCR5", "CCR7", "CXCR4"
-)
-hev <- c(
-  "NTAN1", "MADCAM1", "CHST4", "GLYCAM1", "FUT7", "CHST2",
-  "MEOX2", "TSPAN7", "ANKRD43", "ZNF280C"
-)
-fdc <- c(
-  "CD21", "CD23", "CR1", "CR2", "CD35", "FDCSP",
-  "CXCL13", "CD54", "ICAM1", "FCER2"
-)
-
-marker_groups <- list(
-  germinal_center     = germinal_center,
-  inflammation        = inflammation,
-  lymphoid_chemokines = lymphoid_chemokines,
-  hev                 = hev,
-  fdc                 = fdc
-)
-
-tls_genes_long <- purrr::imap_dfr(
-  marker_groups,
-  ~ data.frame(category = .y, gene = .x)
-)
-
-# restrict to the shared/core TFs only
-regulon_core <- regulon_long %>%
-  dplyr::filter(TF %in% core_tfs)
-
-# overlap: which TLS genes are targets of a shared TF, and in which disease(s)
-tf_gene_overlap <- regulon_core %>%
-  dplyr::inner_join(tls_genes_long,
-    by = c("target" = "gene"),
-    relationship = "many-to-many"
-  ) %>%
-  dplyr::distinct(TF, category, target, disease) %>%
-  dplyr::arrange(category, TF, target) %>%
-  dplyr::left_join(dominant_celltype_per_TF, by = "TF")
-
-cat("Matches (shared TF -> TLS gene, per disease, with dominant cell type):\n")
-print(tf_gene_overlap)
-cat("\nRows per disease (sanity check - should be non-zero for all 9):\n")
-print(tf_gene_overlap %>% dplyr::count(disease))
-
-# per-TF count of distinct TLS targets
-tf_tls_target_counts <- tf_gene_overlap %>%
-  dplyr::distinct(TF, target) %>%
-  dplyr::count(TF, name = "n_tls_targets")
-
-# final table: one row per (TF, category, target), with dominant cell type/RSS
-# and total TLS-target count attached
-tf_tls_full_table <- tf_gene_overlap %>%
-  dplyr::distinct(TF, category, target, dominant_celltype, dominant_RSS) %>%
-  dplyr::left_join(tf_tls_target_counts, by = "TF") %>%
-  dplyr::arrange(dplyr::desc(n_tls_targets), TF, category, target)
-
-cat("\nPreview of final table:\n")
-print(head(tf_tls_full_table, 20))
-
-write.csv(tf_tls_full_table, "GRN_SCENIC/TF_TLS_targets_by_category_celltype.csv", row.names = FALSE)
-
-
-```
-
-
-```{r}
-
-# heatmap: number of TLS targets per shared TF, per disease
-library(dplyr)
-library(tidyr)
-library(ComplexHeatmap)
-library(circlize)
-library(grid)
-
-tf_disease_tls_counts <- tf_gene_overlap %>%
-  dplyr::distinct(TF, target, disease) %>%
-  dplyr::count(TF, disease, name = "n_tls_targets_in_disease")
-
-top_n_tf <- 40
-top_tfs <- tf_tls_target_counts %>%
-  dplyr::arrange(dplyr::desc(n_tls_targets)) %>%
-  dplyr::slice_head(n = top_n_tf) %>%
-  dplyr::pull(TF)
-
-disease_levels <- c(
-  "MS", "RA", "SS", "T1D", "SjD",
-  "IPF.U", "IPF.L", "SScILD.U", "SScILD.L"
-)
-
-heatmap_data <- tf_disease_tls_counts %>%
-  dplyr::filter(TF %in% top_tfs) %>%
-  tidyr::complete(TF = top_tfs, disease = disease_levels, fill = list(n_tls_targets_in_disease = 0))
-
-mat_df <- heatmap_data %>%
-  tidyr::pivot_wider(names_from = disease, values_from = n_tls_targets_in_disease)
-
-mat <- as.data.frame(mat_df)
-rownames(mat) <- mat$TF
-mat$TF <- NULL
-mat <- as.matrix(mat)
-mat <- mat[top_tfs, disease_levels]
-
-col_fun <- circlize::colorRamp2(c(0, max(mat)), c("white", "#08519C"))
-
-# cell_fun draws the count number on top of the color fill directly
-cell_fun <- function(j, i, x, y, w, h, fill) {
-  grid::grid.text(mat[i, j], x, y, gp = grid::gpar(
-    fontsize = 9,
-    col = ifelse(mat[i, j] > max(mat) * 0.5, "white", "black")
-  ))
-}
-
-ht <- Heatmap(
-  mat,
-  name = "Count",
-  col = col_fun,
-  cell_fun = cell_fun,
-  cluster_rows = TRUE,
-  cluster_columns = FALSE,
-  show_row_dend = TRUE,
-  row_names_side = "right",
-  row_names_gp = gpar(fontsize = 10),
-  column_names_gp = gpar(fontsize = 11),
-  column_names_rot = 90,
-  border = TRUE
-)
-
-pdf("GRN_SCENIC/TF_TLS_count_heatmap.pdf", width = 10, height = 12)
-draw(ht)
-dev.off()
-
-```
-
-
-```{r}
-
-library(dplyr)
-library(tidyr)
-library(purrr)
-library(ggplot2)
-library(stringr)
-
-final_table_shared <- read.csv("output/Fusion/shared_regulons_dominant_celltype.csv")
-
-core_threshold <- 6
-tf_disease_counts <- regulon_long %>%
-  dplyr::distinct(TF, disease) %>%
-  dplyr::count(TF, name = "n_diseases")
-core_tfs <- tf_disease_counts %>%
-  dplyr::filter(n_diseases >= core_threshold) %>%
-  dplyr::pull(TF)
-
-disease_cols <- c(
-  "IPF.Low", "IPF.Upper", "MS", "RA", "SS",
-  "SScILD.Low", "SScILD.Upper", "SjD", "T1D"
-)
-
-celltype_long <- final_table_shared %>%
-  tidyr::pivot_longer(
-    cols = dplyr::all_of(disease_cols),
-    names_to = "disease", values_to = "cell_rss"
-  ) %>%
-  dplyr::filter(!is.na(cell_rss), cell_rss != "") %>%
-  dplyr::mutate(
-    CellType = stringr::str_extract(cell_rss, "^[^:]+"),
-    RSS      = as.numeric(stringr::str_extract(cell_rss, "[0-9.]+$"))
-  ) %>%
-  dplyr::select(TF, disease, CellType, RSS) %>%
-  dplyr::mutate(disease = dplyr::case_when(
-    disease == "IPF.Upper"    ~ "IPF.U",
-    disease == "IPF.Low"      ~ "IPF.L",
-    disease == "SScILD.Upper" ~ "SScILD.U",
-    disease == "SScILD.Low"   ~ "SScILD.L",
-    TRUE ~ disease
-  ))
-
-dominant_celltype_per_TF <- celltype_long %>%
-  dplyr::group_by(TF) %>%
-  dplyr::slice_max(order_by = RSS, n = 1, with_ties = FALSE) %>%
-  dplyr::ungroup() %>%
-  dplyr::select(TF, dominant_celltype = CellType, dominant_RSS = RSS)
-
-germinal_center     <- c("AID", "BCL6", "PAX5", "CD40LG", "AICDA", "MYC", "IRF8", "S1PR2", "ICOS", "CXCR4", "CXCR5")
-inflammation        <- c("TNF", "IL1B", "IL6", "IL7", "IL8", "IL12", "IL17", "IFNG", "TGFB", "CCL2", "CCL3", "CCL4", "CCL5", "ICAM1", "VCAM1", "SELE")
-lymphoid_chemokines <- c("CXCL13", "CCL21", "CCL19", "CXCL12", "CXCR5", "CCR7", "CXCR4")
-hev                 <- c("NTAN1", "MADCAM1", "CHST4", "GLYCAM1", "FUT7", "CHST2", "MEOX2", "TSPAN7", "ANKRD43", "ZNF280C")
-fdc                 <- c("CD21", "CD23", "CR1", "CR2", "CD35", "FDCSP", "CXCL13", "CD54", "ICAM1", "FCER2")
-
-marker_groups <- list(
-  germinal_center     = germinal_center,
-  inflammation        = inflammation,
-  lymphoid_chemokines = lymphoid_chemokines,
-  hev                 = hev,
-  fdc                 = fdc
-)
-
-tls_genes_long <- purrr::imap_dfr(marker_groups, ~ data.frame(category = .y, gene = .x))
-
-regulon_core <- regulon_long %>% dplyr::filter(TF %in% core_tfs)
-
-tf_gene_overlap <- regulon_core %>%
-  dplyr::inner_join(tls_genes_long, by = c("target" = "gene"), relationship = "many-to-many") %>%
-  dplyr::distinct(TF, category, target, disease) %>%
-  dplyr::arrange(category, TF, target) %>%
-  dplyr::left_join(dominant_celltype_per_TF, by = "TF")
-
-tf_tls_target_counts <- tf_gene_overlap %>%
-  dplyr::distinct(TF, target) %>%
-  dplyr::count(TF, name = "n_tls_targets")
-
-top_n_tf <- 10
-top10_tfs <- tf_tls_target_counts %>%
-  dplyr::arrange(dplyr::desc(n_tls_targets)) %>%
-  dplyr::slice_head(n = top_n_tf) %>%
-  dplyr::pull(TF)
-
-top10_tls_overlap <- tf_gene_overlap %>%
-  dplyr::filter(TF %in% top10_tfs) %>%
-  dplyr::arrange(category, TF, target)
-
-top_n_gene <- 5
-gene_tf_counts <- top10_tls_overlap %>%
-  dplyr::distinct(TF, category, target) %>%
-  dplyr::count(category, target, name = "n_tfs_targeting")
-
-top5_genes_per_category <- gene_tf_counts %>%
-  dplyr::group_by(category) %>%
-  dplyr::slice_max(order_by = n_tfs_targeting, n = top_n_gene, with_ties = FALSE) %>%
-  dplyr::ungroup()
-
-plot_data <- top10_tls_overlap %>%
-  dplyr::inner_join(top5_genes_per_category %>% dplyr::select(category, target),
-    by = c("category", "target")
-  ) %>%
-  dplyr::distinct(TF, category, target, disease) %>%
-  dplyr::left_join(celltype_long %>% dplyr::select(TF, disease, CellType, RSS),
-    by = c("TF", "disease")
-  ) %>%
-  dplyr::rename(RSS_in_disease = RSS, CellType_in_disease = CellType)
-
-disease_levels <- c("MS", "RA", "SS", "T1D", "SjD", "IPF.U", "IPF.L", "SScILD.U", "SScILD.L")
-plot_data$TF      <- factor(plot_data$TF, levels = top10_tfs)
-plot_data$disease <- factor(plot_data$disease, levels = disease_levels)
-plot_data$RSS_in_disease <- pmin(pmax(plot_data$RSS_in_disease, 0), 1)
-
-# same hex values as every other plot on the poster - not touched
-celltype_cols <- c(
-  "B Cells"             = "gold",
-  "CD4"                 = "olivedrab2",
-  "CD8"                 = "tomato",
-  "NK Cells"            = "magenta",
-  "Mono/Mac"            = "darkblue",
-  "Mast Cells"          = "#FDBF6F",
-  "Proliferating Cells" = "#B15928",
-  "Endothelial Cells"   = "#E31A1C",
-  "Fibroblasts"         = "cyan",
-  "Mural Cells"         = "#1F78B4",
-  "Epithelial Cells"    = "mediumpurple2"
-)
-
-# only legend swatches for cell types that actually occur in this figure
-present_celltypes <- intersect(
-  names(celltype_cols),
-  as.character(unique(plot_data$CellType_in_disease[!is.na(plot_data$CellType_in_disease)]))
-)
-
-dummy_celltype <- data.frame(
-  TF                  = plot_data$TF[1],
-  target              = plot_data$target[1],
-  category            = plot_data$category[1],
-  disease             = plot_data$disease[1],
-  CellType_in_disease = factor(present_celltypes, levels = present_celltypes)
-)
-
-# TRANSPOSED LAYOUT, per your request:
-#   x axis (bottom)   = Target Gene
-#   y axis (left)     = Transcription Factor
-#   facet columns (top)   = category (marker group)
-#   facet rows (right, vertical text) = disease
-# facet_grid's defaults already put the row-facet strip (disease) on the
-# RIGHT with vertical (rotated) text and the column-facet strip (category)
-# on TOP with horizontal text - no "switch" needed, this is just
-# facet_grid(disease ~ category) instead of facet_grid(category ~ disease)
-p_final <- ggplot(plot_data, aes(x = target, y = TF)) +
-  geom_point(aes(size = RSS_in_disease, color = CellType_in_disease),
-    show.legend = c(size = TRUE, colour = FALSE)
-  ) +
-  geom_point(
-    data = dummy_celltype,
-    aes(x = target, y = TF, color = CellType_in_disease),
-    size = 5, alpha = 0, inherit.aes = FALSE
-  ) +
-  facet_grid(disease ~ category, scales = "free", space = "free") +
-  scale_color_manual(values = celltype_cols, limits = present_celltypes, drop = TRUE) +
-  scale_size_continuous(
-    name   = "RSS",
-    range  = c(3.5, 9),
-    breaks = c(0.2, 0.4, 0.6, 0.8, 1.0),
-    limits = c(0, 1)
-  ) +
-  guides(
-    size  = guide_legend(order = 1),
-    color = guide_legend(order = 2, override.aes = list(alpha = 1, size = 6))
-  ) +
-  labs(x = "Target Gene", y = "Transcription Factor", color = "Cell type") +
-  theme_bw(base_size = 22) +
-  theme(
-    axis.text.x   = element_text(angle = 45, hjust = 1, vjust = 1, size = 15, face = "bold", color = "black"),
-    axis.text.y   = element_text(size = 18, face = "bold", color = "black"),
-    axis.title    = element_text(size = 26, face = "bold", color = "black"),
-    panel.grid.major  = element_line(color = "grey88", linewidth = 0.3),
-    panel.grid.minor  = element_blank(),
-    panel.border      = element_rect(color = "grey65", fill = NA, linewidth = 0.4),
-    panel.spacing.x   = unit(3, "mm"),
-    panel.spacing.y   = unit(2, "mm"),
-    strip.background  = element_rect(fill = "grey90", color = "grey40", linewidth = 0.3),
-    strip.text.x      = element_text(size = 18, face = "bold", color = "black"),
-    strip.text.y      = element_text(angle = -90, size = 18, face = "bold", color = "black"),
-    legend.title      = element_text(size = 22, face = "bold", color = "black"),
-    legend.text       = element_text(size = 18, face = "bold", color = "black"),
-    legend.key.size   = unit(9, "mm")
-  )
-
-ggsave("GRN_SCENIC/TLS_target.pdf", p_final, width = 20, height =22, limitsize = FALSE)
-
-```
-
-
-## 16. Pairwise shared regulons heatmap
-
-```{r}
-library(pheatmap)
-library(dplyr)
-
-tf_list <- lapply(rss_list, function(df) setdiff(names(df), "CellType"))
-
-names(tf_list)[names(tf_list) == "IPF.Upper"] <- "IPF.U"
-names(tf_list)[names(tf_list) == "IPF.Low"] <- "IPF.L"
-names(tf_list)[names(tf_list) == "SScILD.Upper"] <- "SScILD.U"
-names(tf_list)[names(tf_list) == "SScILD.Low"] <- "SScILD.L"
-
-cat("TFs per disease:\n")
-print(sapply(tf_list, length))
-
-diseases <- names(tf_list)
-n <- length(diseases)
-
-pairwise_mat <- matrix(0, nrow = n, ncol = n, dimnames = list(diseases, diseases))
-
-for (i in 1:n) {
-  for (j in 1:n) {
-    pairwise_mat[i, j] <- length(intersect(tf_list[[diseases[i]]], tf_list[[diseases[j]]]))
-  }
-}
-
-write.csv(pairwise_mat, "output/Fusion/pairwise_shared_regulons_matrix.csv")
-
-pdf("output/Fusion/pairwise_shared_regulons.pdf", width = 13, height = 12)
-pheatmap(
-  pairwise_mat,
-  display_numbers = TRUE,
-  number_format   = "%d",
-  fontsize_number = 16,
-  fontsize        = 13,
-  fontsize_row    = 13,
-  fontsize_col    = 13,
-  color           = colorRampPalette(c("white", "red3", "red"))(100),
-  border_color    = "grey60",
-  cellwidth       = 45,
-  cellheight      = 45,
-  angle_col       = "90"
-)
-dev.off()
-
-cat("Done!\n")
-```
-
-## 17. Upset plot of shared regulons
-
-```{r}
-library(UpSetR)
-
-pdf("output/Fusion/upset_regulons_combinations.pdf",
-  width = 14, height = 12,
-  onefile = FALSE
-)
-
-upset(
-  fromList(tf_list),
-  nsets = length(tf_list),
-  nintersects = 30,
-  order.by = "freq",
-  mb.ratio = c(0.5, 0.5), # more room for set size bars on the left
-  text.scale = c(1.8, 1.4, 1.4, 1.2, 1.5, 1.3),
-  point.size = 3.5,
-  line.size = 1.2,
-  main.bar.color = "#993404",
-  sets.bar.color = "#2c7fb8",
-  matrix.color = "black",
-  shade.color = "grey85",
-  set_size.show = TRUE,
-  set_size.scale_max = max(sapply(tf_list, length)) * 1.15 # headroom so numbers aren't cut off
-)
-
-dev.off()
-```
-
-## 18. TLS marker expression across diseases
+## 11. TLS marker expression across diseases
 
 ```{r}
 # per-disease dominant cell type for each TLS marker, no expression filter
@@ -2646,6 +1258,7 @@ dev.off()
 
 
 ```{r}
+
 ##  With filtering
 library(Seurat)
 library(ComplexHeatmap)
@@ -2869,7 +1482,7 @@ ht <- Heatmap(
   rect_gp = gpar(type = "none"),
   cell_fun = cell_fun,
   show_heatmap_legend = FALSE,
-  row_names_gp = gpar(fontsize = 14, fontface = "bold"),
+  row_names_gp = gpar(fontsize = 18, fontface = "bold"),
   column_names_gp = gpar(fontsize = 18, fontface = "bold"),
   column_names_rot = 90,
   border = TRUE,
@@ -2902,7 +1515,7 @@ lgd_celltype <- Legend(
   legend_gp = gpar(fill = celltype_cols[!(names(celltype_cols) %in% excluded_celltypes)], col = "grey30"),
   title = "Celltypes",
   title_gp = gpar(fontsize = 16, fontface = "bold"),
-  labels_gp = gpar(fontsize = 13),
+  labels_gp = gpar(fontsize = 14),
   grid_height = unit(5, "mm"),
   grid_width = unit(5, "mm"),
   ncol = 1
@@ -2926,41 +1539,1594 @@ lgd_size <- Legend(
 )
 
 #legend
-lgd_filter <- Legend(
+#lgd_filter <- Legend(
   # final wording, agreed on with the full methods sentence: "Genes
   # expressed in at least 10% of cells within at least one cell type in
   # at least one disease dataset were retained for visualisation."
   # ">=" kept as plain ASCII (not the unicode "≥" glyph) since base
   # pdf() devices can drop/substitute that symbol depending on the font
-  labels = "Genes shown: >=10% of cells, in >=1 cell type/disease",
-  title = "Gene filter",
-  type = "points",
-  pch = NA,
-  legend_gp = gpar(col = NA, fill = NA),
-  title_gp = gpar(fontsize = 16, fontface = "bold"),
-  labels_gp = gpar(fontsize = 13),
-  ncol = 1
-)
+  #type = "points",
+  #pch = NA,
+  #legend_gp = gpar(col = NA, fill = NA),
+  #title_gp = gpar(fontsize = 16, fontface = "bold"),
+  #labels_gp = gpar(fontsize = 13),
+  #ncol = 1
+#)
 
 # pack all four into ONE legend object, stacked vertically top to bottom
 # (Group, then Celltypes, then Relative expression, then the gene filter
 # note) in a single column, with a visible gap between each block
 legend_list <- packLegend(
-  lgd_group, lgd_celltype, lgd_size, lgd_filter,
+  lgd_group, lgd_celltype, lgd_size,
   direction = "vertical",
   gap = unit(10, "mm"),
   max_height = unit(400, "mm")
 )
 
-pdf("output/Fusion/TLS.pdf", width = 12, height = 12)
+pdf("output/Fusion/TLS.pdf", width = 14, height = 12)
 draw(ht, annotation_legend_list = list(legend_list), annotation_legend_side = "right")
+dev.off()
+
+
+```
+
+
+
+
+## 12. Shared pathways between diseases: 
+
+```{r}
+# 1. load per-disease pathway enrichment results
+MS <- read.csv("CCC/MS/output/PathwaysGO.csv")
+RA <- read.csv("CCC/RA/output/PathwaysGO.csv")
+SS <- read.csv("CCC/SS/output/PathwaysGO.csv")
+T1D <- read.csv("CCC/T1D/output/PathwaysGO.csv")
+SjD <- read.csv("CCC/SjD/output/PathwaysGO.csv")
+IPF.U <- read.csv("CCC/IPF/Upper/output/PathwaysGO.csv")
+IPF.L <- read.csv("CCC/IPF/Low/output/PathwaysGO.csv")
+SScILD.U <- read.csv("CCC/SScILD/Upper/output/PathwaysGO.csv")
+SScILD.L <- read.csv("CCC/SScILD/Low/output/PathwaysGO.csv")
+
+```
+
+
+```{r}
+# 2. significant pathways per disease
+MS.sig       <- MS[MS$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+RA.sig       <- RA[RA$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+SS.sig       <- SS[SS$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+T1D.sig      <- T1D[T1D$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+SjD.sig      <- SjD[SjD$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+IPF.U.sig    <- IPF.U[IPF.U$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+IPF.L.sig    <- IPF.L[IPF.L$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+SScILD.U.sig <- SScILD.U[SScILD.U$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+SScILD.L.sig <- SScILD.L[SScILD.L$significant == TRUE, c("term_id", "term_name", "source", "p_value")]
+
+# 3. all unique term_id + term_name + source combinations
+all_terms <- unique(rbind(
+  MS.sig[, c("term_id", "term_name", "source")],
+  RA.sig[, c("term_id", "term_name", "source")],
+  SS.sig[, c("term_id", "term_name", "source")],
+  T1D.sig[, c("term_id", "term_name", "source")],
+  SjD.sig[, c("term_id", "term_name", "source")],
+  IPF.U.sig[, c("term_id", "term_name", "source")],
+  IPF.L.sig[, c("term_id", "term_name", "source")],
+  SScILD.U.sig[, c("term_id", "term_name", "source")],
+  SScILD.L.sig[, c("term_id", "term_name", "source")]
+))
+
+# 4. p-value lookup for a term in a disease (NA if not present)
+get_pval <- function(term_ids, disease_df) {
+  disease_df$p_value[match(term_ids, disease_df$term_id)]
+}
+
+# 5. presence/absence table
+shared <- data.frame(
+  term_id   = all_terms$term_id,
+  term_name = all_terms$term_name,
+  source    = all_terms$source,
+  MS        = all_terms$term_id %in% MS.sig$term_id,
+  RA        = all_terms$term_id %in% RA.sig$term_id,
+  SS        = all_terms$term_id %in% SS.sig$term_id,
+  T1D       = all_terms$term_id %in% T1D.sig$term_id,
+  SjD       = all_terms$term_id %in% SjD.sig$term_id,
+  IPF.U     = all_terms$term_id %in% IPF.U.sig$term_id,
+  IPF.L     = all_terms$term_id %in% IPF.L.sig$term_id,
+  SScILD.U  = all_terms$term_id %in% SScILD.U.sig$term_id,
+  SScILD.L  = all_terms$term_id %in% SScILD.L.sig$term_id
+)
+
+# 6. how many diseases share each pathway
+shared$n_diseases <- rowSums(shared[, 4:12])
+
+# 7. keep only pathways present in at least 2 diseases
+shared <- shared[shared$n_diseases >= 2, ]
+
+# 8. smallest p-value across all diseases
+shared$best_pval <- apply(
+  cbind(
+    get_pval(shared$term_id, MS.sig),
+    get_pval(shared$term_id, RA.sig),
+    get_pval(shared$term_id, SS.sig),
+    get_pval(shared$term_id, T1D.sig),
+    get_pval(shared$term_id, SjD.sig),
+    get_pval(shared$term_id, IPF.U.sig),
+    get_pval(shared$term_id, IPF.L.sig),
+    get_pval(shared$term_id, SScILD.U.sig),
+    get_pval(shared$term_id, SScILD.L.sig)
+  ),
+  1, function(x) min(x, na.rm = TRUE)
+)
+
+# 9. sort: most shared first, then most significant
+shared <- shared[order(-shared$n_diseases, shared$best_pval), ]
+
+write.csv(shared, "CCC/Fusion/output/shared_pathways.csv", row.names = FALSE)
+
+cat("Total shared pathways:", nrow(shared), "\n")
+cat("\nBreakdown by n_diseases:\n")
+print(table(shared$n_diseases))
+cat("\nBreakdown by source:\n")
+print(table(shared$source))
+
+```
+
+
+
+```{r}
+
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+library(dplyr)
+
+disease_cols <- c("MS", "RA", "SS", "T1D", "SjD", "IPF.U", "IPF.L", "SScILD.U", "SScILD.L")
+
+# font sizes
+row_fs <- 18
+col_fs <- 18
+
+# 1. prepare data
+shared <- shared %>%
+  mutate(
+    logpval = -log10(best_pval),
+    source_label = case_when(
+      grepl("^GO", term_id)   ~ "GO:BP",
+      grepl("^REAC", term_id) ~ "REAC",
+      TRUE ~ source
+    )
+  )
+
+top_n <- 20
+top_pathways <- shared %>%
+  arrange(desc(logpval)) %>%
+  slice_head(n = top_n) %>%
+  pull(term_name)
+
+sub <- shared %>% filter(term_name %in% top_pathways)
+
+# 2. matrix: -log10(p) where the pathway is present, NA otherwise
+presence_mat <- as.matrix(sub[, disease_cols])
+rownames(presence_mat) <- sub$term_name
+
+logpval_vec <- setNames(sub$logpval, sub$term_name)
+
+mat <- presence_mat
+mode(mat) <- "numeric"
+for (pw in rownames(mat)) {
+  mat[pw, ] <- ifelse(presence_mat[pw, ], logpval_vec[pw], NA)
+}
+mat <- mat[top_pathways, , drop = FALSE]
+
+# 3. row labels
+wrap_label <- function(x, width = 34) paste(strwrap(x, width = width), collapse = "\n")
+row_labels_wrapped <- sapply(seq_len(nrow(sub)), function(i) {
+  paste0("[", sub$source_label[i], "] ", wrap_label(sub$term_name[i]))
+})
+names(row_labels_wrapped) <- sub$term_name
+row_labels_wrapped <- row_labels_wrapped[top_pathways]
+
+# 4. sizes
+n_rows <- nrow(mat)
+n_cols <- ncol(mat)
+
+max_lines     <- max(sapply(strsplit(row_labels_wrapped, "\n"), length))
+mm_per_line   <- row_fs * 0.45
+row_height_mm <- max(10, max_lines * mm_per_line + 2)
+col_width_mm  <- 20
+
+label_w <- max_text_width(row_labels_wrapped,
+                          gp = gpar(fontsize = row_fs, fontface = "bold")) + unit(4, "mm")
+
+# 5. heatmap
+col_fun <- colorRamp2(c(0, max(logpval_vec, na.rm = TRUE)), c("white", "#08306B"))
+
+ht <- Heatmap(
+  mat,
+  name = "-log10(best p-value)",
+  col = col_fun,
+  na_col = "grey90",
+  cluster_rows = FALSE,
+  cluster_columns = FALSE,
+  width  = unit(n_cols * col_width_mm, "mm"),
+  height = unit(n_rows * row_height_mm, "mm"),
+  row_labels = row_labels_wrapped,
+  row_names_side = "right",
+  row_names_gp = gpar(fontsize = row_fs, fontface = "bold", col = "black"),
+  row_names_max_width = label_w,
+  column_names_gp = gpar(fontsize = col_fs, fontface = "bold", col = "black"),
+  column_names_rot = 90,
+  rect_gp = gpar(col = "grey70", lwd = 0.6),
+  border = TRUE,
+  heatmap_legend_param = list(
+    title = "-log10(P)",
+    title_gp = gpar(fontsize = 12, fontface = "bold", col = "black"),
+    labels_gp = gpar(fontsize = 12, fontface = "bold", col = "black")
+  )
+)
+
+# 6. save
+label_w_in <- convertWidth(label_w, "inches", valueOnly = TRUE)
+
+pdf("CCC/Fusion/output/Heatmap_pathways.pdf",
+    width  = n_cols * col_width_mm / 25.4 + label_w_in + 3,
+    height = n_rows * row_height_mm / 25.4 + 3,
+    useDingbats = FALSE)
+draw(ht, padding = unit(c(4, 4, 4, 8), "mm"))
 dev.off()
 
 ```
 
 
 
-## 19. Save the final merged object
+```{r}
+#Upset plot
+
+# upset plot of shared pathways
+library(UpSetR)
+library(grid)
+upset_list <- list(
+  MS       = MS.sig$term_id,
+  RA       = RA.sig$term_id,
+  SS       = SS.sig$term_id,
+  T1D      = T1D.sig$term_id,
+  SjD      = SjD.sig$term_id,
+  IPF.U    = IPF.U.sig$term_id,
+  IPF.L    = IPF.L.sig$term_id,
+  SScILD.U = SScILD.U.sig$term_id,
+  SScILD.L = SScILD.L.sig$term_id
+)
+
+pdf("CCC/Fusion/output/upset_.pdf",
+  width = 16,
+  height = 12,
+  onefile = FALSE
+)
+
+suppressWarnings(
+  upset(fromList(upset_list),
+    nsets = 9,
+    order.by = "freq",
+    decreasing = TRUE,
+    mb.ratio = c(0.6, 0.4),
+    text.scale = c(3, 2.5, 2.5, 2, 3.5, 2.2),
+    point.size = 6,
+    line.size = 1.5,
+    mainbar.y.label = "Number of Shared Pathways",
+    sets.x.label = "Pathways per Dataset",
+    main.bar.color = "#2166AC",
+    sets.bar.color = "#D6604D",
+    matrix.color = "#2166AC",
+    shade.color = "grey85",
+    shade.alpha = 0.4
+  )
+)
+
+# UpSetR has no fontface/bold argument anywhere in its API, so this finds
+# every text grob actually drawn on the device (via grid.ls) and bolds it
+# in place, AFTER the plot is drawn. None of the colors above are touched.
+bold_all_text_on_device <- function() {
+  gl <- grid.ls(print = FALSE, recursive = TRUE, grobs = TRUE, viewports = FALSE)
+  text_names <- unique(gl$name[gl$type == "text"])
+
+  n_ok <- 0
+  for (nm in text_names) {
+    ok <- tryCatch({
+      grid.edit(nm, gp = gpar(fontface = "bold"))
+      TRUE
+    }, error = function(e) FALSE)
+    if (ok) n_ok <- n_ok + 1
+  }
+  cat("Bolded", n_ok, "of", length(text_names), "text grobs found on the device\n")
+}
+bold_all_text_on_device()
+
+dev.off()
+
+
+```
+
+
+
+## 13. Shared interactions between diseases
+
+```{r}
+library(dplyr)
+
+# 1. load per-disease LIANA results
+MS       <- read.csv("CCC/MS/output/liana_filt.csv")
+RA       <- read.csv("CCC/RA/output/liana_filt.csv")
+SS       <- read.csv("CCC/SS/output/liana_filt.csv")
+T1D      <- read.csv("CCC/T1D/output/liana_filt.csv")
+SjD      <- read.csv("CCC/SjD/output/liana_filt.csv")
+SScILD.U <- read.csv("CCC/SScILD/Upper/output/liana_filt.csv")
+SScILD.L <- read.csv("CCC/SScILD/Low/output/liana_filt.csv")
+IPF.U    <- read.csv("CCC/IPF/Upper/output/liana_filt.csv")
+IPF.L    <- read.csv("CCC/IPF/Low/output/liana_filt.csv")
+diseases_list <- list(
+  MS = MS, RA = RA, SS = SS, T1D = T1D, SjD = SjD,
+  SScILD.U = SScILD.U, SScILD.L = SScILD.L,
+  IPF.U = IPF.U, IPF.L = IPF.L
+)
+
+# sanity check: every disease's file has the columns step 3 needs
+for (d in names(diseases_list)) {
+  cols <- names(diseases_list[[d]])
+  missing <- setdiff(c("ligand.complex", "receptor.complex", "magnitude_rank", "source", "target"), cols)
+  if (length(missing) > 0) {
+    cat("[WARNING]", d, "is missing columns:", paste(missing, collapse = ", "), "\n")
+    cat("  actual columns in", d, ":", paste(cols, collapse = ", "), "\n")
+  }
+}
+
+# 2. standardize cell type names in source/target
+celltype_rename_map <- c(
+  "Astrocytes" = "Glial Cells",
+  "Oligodendrocytes" = "Glial Cells",
+  "OPC" = "Glial Cells",
+  "Schwann Cells" = "Glial Cells",
+  "Neurons" = "Neurons",
+  "Endothelial Cells" = "Endothelial Cells",
+  "Arterial Endothelial" = "Endothelial Cells",
+  "Venous Endothelial" = "Endothelial Cells",
+  "Lymphatic Endothelial" = "Endothelial Cells",
+  "Capillary Endothelial" = "Endothelial Cells",
+  "Peribronchial Endothelial" = "Endothelial Cells",
+  "Macrophages" = "Mono/Mac",
+  "Monocytes" = "Mono/Mac",
+  "Myeloid Cells" = "Mono/Mac",
+  "Mono/Mac" = "Mono/Mac",
+  "Dendritic Cells" = "Mono/Mac",
+  "Plasmacytoid Dendritic" = "Mono/Mac",
+  "Microglia" = "Mono/Mac",
+  "Alveolar Cells" = "Epithelial Cells",
+  "Ciliated Cells" = "Epithelial Cells",
+  "Goblet Cells" = "Epithelial Cells",
+  "Basal Cells" = "Epithelial Cells",
+  "Secretory Cells" = "Epithelial Cells",
+  "Acinar Cells" = "Epithelial Cells",
+  "Ductal Cells" = "Epithelial Cells",
+  "Basal Keratinocyte" = "Keratinocytes",
+  "Suprabasal Keratinocyte" = "Keratinocytes",
+  "Alpha Cells" = "Endocrine Cells",
+  "Delta Cells" = "Endocrine Cells",
+  "CD4" = "CD4",
+  "CD8" = "CD8",
+  "B Cells" = "B Cells",
+  "Fibroblasts" = "Fibroblasts",
+  "Mast Cells" = "Mast Cells",
+  "Melanocytes" = "Melanocytes",
+  "Mural Cells" = "Mural Cells",
+  "Smooth Muscle Cells" = "Smooth Muscle Cells",
+  "Immune Cells" = "Immune Cells",
+  "NK Cells" = "NK Cells",
+  "Plasma Cells" = "Plasma Cells",
+  "Proliferating Cells" = "Proliferating Cells"
+)
+# extra mappings specific to the SjD annotation labels
+celltype_rename_map <- c(celltype_rename_map, c(
+  "Neuronal cells" = "Neurons",
+  "Lymphatic Endothelial cells" = "Endothelial Cells",
+  "CCL14 Venous Endothelial" = "Endothelial Cells",
+  "Endothelial Progenitors" = "Endothelial Cells",
+  "cDC1" = "Mono/Mac",
+  "cDC2" = "Mono/Mac",
+  "inflammatory cDC2" = "Mono/Mac",
+  "Mo-DC" = "Mono/Mac",
+  "M1 Macrophages" = "Mono/Mac",
+  "M2 Macrophages" = "Mono/Mac",
+  "Basal Epithelial cells" = "Epithelial Cells",
+  "Epithelial Progenitor cells" = "Epithelial Cells",
+  "Intercalated Ductal Epithelial cells" = "Epithelial Cells",
+  "Ionocytes" = "Epithelial Cells",
+  "Mucous Acinar Epithelial cells" = "Epithelial Cells",
+  "Myoepithelial cells" = "Epithelial Cells",
+  "Seromucous Acinar Epithelial cells" = "Epithelial Cells",
+  "Serous Acinar Epithelial cells" = "Epithelial Cells",
+  "Striated Ductal Epithelial cells" = "Epithelial Cells",
+  "Activated Treg cells" = "CD4",
+  "Resting Treg cells" = "CD4",
+  "Cytotoxic Th cells" = "CD4",
+  "DLGAP1+ Th cells" = "CD4",
+  "LTB+ Th17 cells" = "CD4",
+  "Memory Th cells" = "CD4",
+  "Migrating Th17 cells" = "CD4",
+  "Naive Tfh cells" = "CD4",
+  "Naive Th cells" = "CD4",
+  "Secretory Tph cells" = "CD4",
+  "Tph17" = "CD4",
+  "CD62L+ TPEx" = "CD8",
+  "CD8+ Tcm" = "CD8",
+  "CD8+ Tem" = "CD8",
+  "CD8+ Trm" = "CD8",
+  "Exhausted CD8+ T cells" = "CD8",
+  "Exhausted IEG CD8+ T cells" = "CD8",
+  "Infiltrating CD8+ T cells" = "CD8",
+  "Inflammatory CD8+ T cells" = "CD8",
+  "Naive CD8+ T cells" = "CD8",
+  "Recruited Activated CD8+ T cells" = "CD8",
+  "Recruiting Effector CD8+ Trm" = "CD8",
+  "GC B cells" = "B Cells",
+  "Naive B cells" = "B Cells",
+  "Immunofibroblasts" = "Fibroblasts",
+  "SPARC+ COL3A1+ Fibroblasts" = "Fibroblasts",
+  "Capillary pericytes" = "Mural Cells",
+  "Immunopericytes" = "Mural Cells",
+  "VSMC" = "Smooth Muscle Cells",
+  "gd-T cells" = "Immune Cells",
+  "ILCs" = "Immune Cells",
+  "CD16+ NK cells" = "NK Cells",
+  "CD27+ NK cells" = "NK Cells",
+  "CD56+ NK cells" = "NK Cells",
+  "IgA Plasma cells" = "Plasma Cells",
+  "IgG1 Plasma cells" = "Plasma Cells",
+  "IgG3/4 Plasma cells" = "Plasma Cells",
+  "IgM Plasma cells" = "Plasma Cells",
+  "TNF+ Plasma cells" = "Plasma Cells",
+  "Proliferating cells" = "Proliferating Cells"
+))
+rename_map_df <- data.frame(
+  CellType     = names(celltype_rename_map),
+  CellType_new = unname(celltype_rename_map),
+  stringsAsFactors = FALSE
+)
+rename_vec <- function(x, map_df) {
+  x <- gsub("(_[0-9]+)+$", "", x, perl = TRUE)
+  x <- trimws(gsub("[[:space:] ]+", " ", x, perl = TRUE))
+  idx <- match(x, map_df$CellType)
+  ifelse(is.na(idx), x, map_df$CellType_new[idx])
+}
+excluded_celltypes <- c("Glial Cells", "Neurons", "Immune Cells", "Melanocytes", "Keratinocytes", "Endocrine Cells", "Smooth Muscle Cells", "Plasma Cells")
+diseases_list <- lapply(diseases_list, function(df) {
+  df$source <- rename_vec(df$source, rename_map_df)
+  df$target <- rename_vec(df$target, rename_map_df)
+  df <- df[!(df$source %in% excluded_celltypes | df$target %in% excluded_celltypes), ]
+  df
+})
+
+# 3. build interaction column and combine all diseases
+all_data <- dplyr::bind_rows(lapply(names(diseases_list), function(d) {
+  df <- diseases_list[[d]]
+  df$disease <- d
+  df$interaction <- paste(df$ligand.complex, df$receptor.complex, sep = "^")
+  df
+}))
+stopifnot("`interaction` did not survive bind_rows - check the per-disease columns above" = "interaction" %in% names(all_data))
+cat("[checkpoint] all_data columns:", paste(names(all_data), collapse = ", "), "\n")
+cat("[checkpoint] all_data rows:", nrow(all_data), "\n")
+
+# 4. interactions present in at least 2 diseases
+shared_int <- all_data %>%
+  dplyr::group_by(interaction, ligand.complex, receptor.complex) %>%
+  dplyr::summarise(
+    n_diseases     = dplyr::n_distinct(disease),
+    best_magnitude = min(magnitude_rank, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::filter(n_diseases >= 2) %>%
+  dplyr::arrange(dplyr::desc(n_diseases), best_magnitude)
+stopifnot("`interaction` missing from shared_int" = "interaction" %in% names(shared_int))
+cat("[checkpoint] shared_int columns:", paste(names(shared_int), collapse = ", "), "\n")
+cat("Total unique shared interactions:", nrow(shared_int), "\n")
+
+# 5. long format table
+long_int <- all_data %>%
+  dplyr::filter(interaction %in% shared_int$interaction) %>%
+  dplyr::group_by(interaction, ligand.complex, receptor.complex, disease) %>%
+  dplyr::slice_min(order_by = magnitude_rank, n = 1, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::rename(best_magnitude = magnitude_rank) %>%
+  dplyr::left_join(
+    shared_int %>% dplyr::select(interaction, n_diseases, group_best = best_magnitude),
+    by = "interaction"
+  )
+stopifnot("`interaction` missing after left_join" = "interaction" %in% names(long_int))
+cat("[checkpoint] post-join columns:", paste(names(long_int), collapse = ", "), "\n")
+
+long_int <- long_int %>%
+  # order by the interaction's overall best score first, so rows belonging
+  # to the same interaction stay grouped, diseases ordered by own strength
+  dplyr::arrange(dplyr::desc(n_diseases), group_best, interaction, best_magnitude) %>%
+  dplyr::select(
+    interaction, ligand.complex, receptor.complex, n_diseases, best_magnitude,
+    disease, source, target
+  )
+
+# 6. blank out repeated ligand/receptor/n_diseases for readability
+interaction_id <- paste(long_int$ligand.complex, long_int$receptor.complex, sep = "_")
+is_duplicate <- duplicated(interaction_id)
+long_int$ligand.complex <- as.character(long_int$ligand.complex)
+long_int$receptor.complex <- as.character(long_int$receptor.complex)
+long_int$n_diseases <- as.character(long_int$n_diseases)
+long_int$ligand.complex[is_duplicate] <- ""
+long_int$receptor.complex[is_duplicate] <- ""
+long_int$n_diseases[is_duplicate] <- ""
+
+dir.create("CCC/Fusion/output", recursive = TRUE, showWarnings = FALSE)
+write.csv(long_int, "CCC/Fusion/output/shared_interactions_between_disease.csv", row.names = FALSE)
+long_int <- read.csv("CCC/Fusion/output/shared_interactions_between_disease.csv")
+
+```
+
+
+
+```{r}
+
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork)
+
+disease_levels <- c("MS", "RA", "SS", "T1D", "SjD", "IPF.U", "IPF.L", "SScILD.U", "SScILD.L")
+
+celltype_cols <- c(
+  "B Cells"             = "gold",
+  "CD4"                 = "olivedrab2",
+  "CD8"                 = "tomato",
+  "NK Cells"            = "magenta",
+  "Mono/Mac"            = "darkblue",
+  "Mast Cells"          = "#FDBF6F",
+  "Proliferating Cells" = "#B15928",
+  "Endothelial Cells"   = "#E31A1C",
+  "Fibroblasts"         = "cyan",
+  "Mural Cells"         = "#1F78B4",
+  "Epithelial Cells"    = "mediumpurple2"
+)
+
+top_n <- 15
+n_per_group <- ceiling(top_n / 2)
+
+shared_all_8_9 <- shared_int %>%
+  filter(n_diseases %in% c(8, 9)) %>%
+  mutate(lr = paste(ligand.complex, receptor.complex, sep = "^")) %>%
+  distinct(lr, .keep_all = TRUE) %>%
+  arrange(best_magnitude)
+
+cat("Total DISTINCT interactions present in 8-9 diseases:", nrow(shared_all_8_9), "\n")
+print(table(shared_all_8_9$n_diseases))
+
+top_9 <- shared_all_8_9 %>%
+  filter(n_diseases == 9) %>%
+  slice_head(n = n_per_group)
+top_8 <- shared_all_8_9 %>%
+  filter(n_diseases == 8) %>%
+  slice_head(n = n_per_group)
+
+shared_8_9 <- bind_rows(top_9, top_8) %>% arrange(desc(n_diseases), best_magnitude)
+
+cat(
+  "Keeping", nrow(top_9), "pairs present in all 9 diseases,",
+  nrow(top_8), "pairs present in 8 diseases (", nrow(shared_8_9), "total)\n"
+)
+
+top_lr <- shared_8_9$lr
+stopifnot(!any(duplicated(top_lr)))
+
+lr_disease <- all_data %>%
+  mutate(lr = paste(ligand.complex, receptor.complex, sep = "^")) %>%
+  filter(lr %in% top_lr) %>%
+  group_by(lr, ligand.complex, receptor.complex, disease) %>%
+  slice_min(order_by = magnitude_rank, n = 1, with_ties = FALSE) %>%
+  ungroup() %>%
+  mutate(
+    lr      = factor(lr, levels = rev(top_lr)),
+    disease = factor(disease, levels = disease_levels),
+    score   = -log10(magnitude_rank)
+  )
+
+cat(
+  "Rows in lr_disease (should be up to", length(top_lr), "LR pairs x 8-9 diseases each):",
+  nrow(lr_disease), "\n"
+)
+
+stopifnot(!any(duplicated(paste(lr_disease$lr, lr_disease$disease))))
+
+lr_disease_snd <- lr_disease %>% mutate(celltype = source)
+lr_disease_rcv <- lr_disease %>% mutate(celltype = target)
+
+score_range <- range(lr_disease$score, na.rm = TRUE)
+score_breaks <- seq(score_range[1], score_range[2], length.out = 5)
+magnitude_labels <- signif(10^(-score_breaks), 2)
+
+shared_size_scale <- scale_size(
+  name   = "magnitude_rank\n(smaller = stronger)",
+  range  = c(1, 6),
+  limits = score_range,
+  breaks = score_breaks,
+  labels = as.character(magnitude_labels)
+)
+
+dummy_celltype <- data.frame(
+  celltype = factor(names(celltype_cols), levels = names(celltype_cols)),
+  disease  = lr_disease_snd$disease[1],
+  lr       = lr_disease_snd$lr[1]
+)
+
+p_snd <- ggplot(lr_disease_snd, aes(x = disease, y = lr)) +
+  geom_point(aes(size = score, color = celltype),
+    show.legend = c(size = TRUE, colour = FALSE)
+  ) +
+  geom_point(
+    data = dummy_celltype,
+    aes(x = disease, y = lr, color = celltype),
+    size = 5, alpha = 0, inherit.aes = FALSE
+  ) +
+  scale_color_manual(values = celltype_cols, limits = names(celltype_cols), drop = FALSE) +
+  shared_size_scale +
+  guides(
+    size  = guide_legend(order = 1),
+    color = guide_legend(order = 2, override.aes = list(alpha = 1, size = 5))
+  ) +
+  theme_bw() +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1, size = 16, face = "bold", color = "black"),
+    axis.text.y = element_text(size = 18, face = "bold", color = "black"),
+    axis.title  = element_text(size = 14, face = "bold", color = "black"),
+    plot.title  = element_text(size = 16, face = "bold", color = "black")
+  ) +
+  labs(
+    x = "Disease", y = "Ligand-Receptor pair",
+    color = "Cell type",
+    title = "Senders"
+  )
+
+p_rcv <- ggplot(lr_disease_rcv, aes(
+  x = disease, y = lr,
+  size = score, color = celltype
+)) +
+  geom_point() +
+  scale_color_manual(
+    values = celltype_cols, limits = names(celltype_cols),
+    drop = FALSE, guide = "none"
+  ) +
+  scale_y_discrete(position = "right") +
+  shared_size_scale +
+  guides(size = guide_legend(order = 1)) +
+  theme_bw() +
+  theme(
+    axis.text.x = element_text(angle = 90, hjust = 1, size = 16, face = "bold", color = "black"),
+    axis.text.y = element_text(size = 16, face = "bold", color = "black"),
+    axis.title  = element_text(size = 14, face = "bold", color = "black"),
+    plot.title  = element_text(size = 16, face = "bold", color = "black")
+  ) +
+  labs(
+    x = "Disease", y = "Ligand-Receptor pair",
+    color = "Cell type",
+    title = "Receivers"
+  )
+
+final_plot <- (p_snd | p_rcv) +
+  plot_layout(guides = "collect") &
+  theme(
+    legend.position = "right",
+    legend.title = element_text(size = 14, face = "bold", color = "black"),
+    legend.text  = element_text(size = 13, face = "bold", color = "black")
+  )
+
+dir.create("CCC/Fusion/output", recursive = TRUE, showWarnings = FALSE)
+
+plot_height <- max(10, length(top_lr) * 0.22)
+cat("Number of LR pairs:", length(top_lr), "| plot height:", plot_height, "inches\n")
+
+ggsave("CCC/Fusion/output/shared_interactions_diseases.pdf",
+  final_plot,
+  width = 18, height = plot_height, limitsize = FALSE
+)
+
+```
+
+
+## 14. Upset plot of shared interactions
+
+```{r}
+
+library(UpSetR)
+library(grid)
+
+interaction_list <- lapply(split(all_data$interaction, all_data$disease), unique)
+
+cat("Interactions per disease:\n")
+print(sapply(interaction_list, length))
+
+bold_all_text_on_device <- function() {
+  gl <- grid.ls(print = FALSE, recursive = TRUE, grobs = TRUE, viewports = FALSE)
+  text_names <- unique(gl$name[gl$type == "text"])
+  n_ok <- 0
+  for (nm in text_names) {
+    ok <- tryCatch({
+      grid.edit(nm, gp = gpar(fontface = "bold"))
+      TRUE
+    }, error = function(e) FALSE)
+    if (ok) n_ok <- n_ok + 1
+  }
+  cat("Bolded", n_ok, "of", length(text_names), "text grobs\n")
+}
+
+pdf("CCC/Fusion/output/upset_plot_shared_interactions.pdf",
+    width = 16, height = 12, onefile = FALSE)
+
+suppressWarnings(
+  upset(fromList(interaction_list),
+    nsets        = length(interaction_list),
+    order.by     = "freq",
+    decreasing   = TRUE,
+    mb.ratio     = c(0.6, 0.4),
+    text.scale   = c(3, 2.5, 2.5, 2, 3.5, 2.2),
+    point.size   = 6,
+    line.size    = 1.5,
+    mainbar.y.label = "Number of Shared Interactions",
+    sets.x.label    = "Interactions per Dataset",
+    main.bar.color  = "#2166AC",
+    sets.bar.color  = "#D6604D",
+    matrix.color    = "#2166AC",
+    shade.color     = "grey85",
+    shade.alpha     = 0.4
+  )
+)
+
+bold_all_text_on_device()
+dev.off()
+ 
+```
+
+
+## 15. GRN - shared and unique regulons between diseases
+
+```{r}
+library(dplyr)
+library(tidyr)
+
+# 1. load Regulon Specificity Score (RSS) tables per disease
+rss_MS       <- read.csv("GRN_SCENIC/MS/output/rss_cellType.csv")
+rss_RA       <- read.csv("GRN_SCENIC/RA/output/rss_cellType.csv")
+rss_SS       <- read.csv("GRN_SCENIC/SS/output/rss_cellType.csv")
+rss_T1D      <- read.csv("GRN_SCENIC/T1D/output/rss_cellType.csv")
+rss_SjD      <- read.csv("GRN_SCENIC/SjD/output/rss_cellType.csv")
+rss_IPF.U    <- read.csv("GRN_SCENIC/IPF/Upper/output/rss_cellType.csv")
+rss_IPF.L    <- read.csv("GRN_SCENIC/IPF/Low/output/rss_cellType.csv")
+rss_SScILD.U <- read.csv("GRN_SCENIC/SScILD/Upper/output/rss_cellType.csv")
+rss_SScILD.L <- read.csv("GRN_SCENIC/SScILD/Low/output/rss_cellType.csv")
+
+# 2. clean TF column names (pySCENIC "(+)" becomes "..." when read into R)
+clean_tf_names <- function(df) {
+  names(df) <- gsub("\\.+$", "", names(df))
+  names(df)[1] <- "CellType"
+  df
+}
+rss_list <- list(
+  MS           = clean_tf_names(rss_MS),
+  RA           = clean_tf_names(rss_RA),
+  SS           = clean_tf_names(rss_SS),
+  T1D          = clean_tf_names(rss_T1D),
+  SjD          = clean_tf_names(rss_SjD),
+  IPF.Upper    = clean_tf_names(rss_IPF.U),
+  IPF.Low      = clean_tf_names(rss_IPF.L),
+  SScILD.Upper = clean_tf_names(rss_SScILD.U),
+  SScILD.Low   = clean_tf_names(rss_SScILD.L)
+)
+
+# 3. standardize cell type names to the categories used throughout the project
+celltype_rename_map <- c(
+  "Astrocytes"                = "Glial Cells",
+  "Oligodendrocytes"          = "Glial Cells",
+  "OPC"                       = "Glial Cells",
+  "Schwann Cells"             = "Glial Cells",
+  "Neurons"                   = "Neurons",
+  "Endothelial Cells"         = "Endothelial Cells",
+  "Arterial Endothelial"      = "Endothelial Cells",
+  "Venous Endothelial"        = "Endothelial Cells",
+  "Lymphatic Endothelial"     = "Endothelial Cells",
+  "Capillary Endothelial"     = "Endothelial Cells",
+  "Peribronchial Endothelial" = "Endothelial Cells",
+  "Macrophages"                = "Mono/Mac",
+  "Monocytes"                  = "Mono/Mac",
+  "Myeloid Cells"              = "Mono/Mac",
+  "Mono/Mac"                   = "Mono/Mac",
+  "Dendritic Cells"            = "Mono/Mac",
+  "Plasmacytoid Dendritic"     = "Mono/Mac",
+  "Microglia"                  = "Mono/Mac",
+  "Alveolar Cells"             = "Epithelial Cells",
+  "Ciliated Cells"             = "Epithelial Cells",
+  "Goblet Cells"                = "Epithelial Cells",
+  "Basal Cells"                 = "Epithelial Cells",
+  "Secretory Cells"             = "Epithelial Cells",
+  "Acinar Cells"                = "Epithelial Cells",
+  "Ductal Cells"                = "Epithelial Cells",
+  "Basal Keratinocyte"          = "Keratinocytes",
+  "Suprabasal Keratinocyte"     = "Keratinocytes",
+  "Alpha Cells"                  = "Endocrine Cells",
+  "Delta Cells"                  = "Endocrine Cells",
+  "CD4"                  = "CD4",
+  "CD8"                  = "CD8",
+  "B Cells"              = "B Cells",
+  "Fibroblasts"          = "Fibroblasts",
+  "Mast Cells"           = "Mast Cells",
+  "Melanocytes"          = "Melanocytes",
+  "Mural Cells"          = "Mural Cells",
+  "Smooth Muscle Cells"  = "Smooth Muscle Cells",
+  "Immune Cells"         = "Immune Cells",
+  "NK Cells"             = "NK Cells",
+  "Plasma Cells"         = "Plasma Cells",
+  "Proliferating Cells"  = "Proliferating Cells"
+)
+rename_map_df <- data.frame(
+  CellType     = names(celltype_rename_map),
+  CellType_new = unname(celltype_rename_map),
+  stringsAsFactors = FALSE
+)
+rename_celltypes <- function(df, map_df) {
+  df$CellType <- trimws(gsub("[[:space:] ]+", " ", df$CellType, perl = TRUE))
+  idx <- match(df$CellType, map_df$CellType)
+  df$CellType <- ifelse(is.na(idx), df$CellType, map_df$CellType_new[idx])
+  df
+}
+rss_list <- lapply(rss_list, rename_celltypes, map_df = rename_map_df)
+
+# 4. combine all diseases into one long table: CellType, TF, RSS, disease
+rss_combined <- dplyr::bind_rows(lapply(names(rss_list), function(d) {
+  df <- rss_list[[d]]
+  df_long <- df %>% tidyr::pivot_longer(-CellType, names_to = "TF", values_to = "RSS")
+  df_long$disease <- d
+  df_long
+}))
+stopifnot("`TF` missing from rss_combined right after pivot_longer" = "TF" %in% names(rss_combined))
+cat("[checkpoint] rss_combined columns:", paste(names(rss_combined), collapse = ", "), "\n")
+cat("rss_combined built with", nrow(rss_combined), "rows\n")
+
+# 5. for each TF in each disease, keep only the top cell type by RSS
+# (RSS = how exclusively a TF's activity is concentrated in one cell type)
+excluded_celltypes <- c("Glial Cells", "Neurons", "Immune Cells", "Melanocytes", "Keratinocytes", "Endocrine Cells", "Smooth Muscle Cells", "Plasma Cells")
+dominant_celltype_per_TF_disease <- rss_combined %>%
+  dplyr::filter(!CellType %in% excluded_celltypes) %>%
+  dplyr::group_by(disease, TF) %>%
+  dplyr::slice_max(order_by = RSS, n = 1, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::select(TF, disease, CellType, RSS)
+stopifnot("`TF` missing from dominant_celltype_per_TF_disease" = "TF" %in% names(dominant_celltype_per_TF_disease))
+cat("[checkpoint] dominant_celltype_per_TF_disease columns:", paste(names(dominant_celltype_per_TF_disease), collapse = ", "), "\n")
+
+# 6. diseases each TF is present in
+diseases_per_TF <- dominant_celltype_per_TF_disease %>%
+  dplyr::group_by(TF) %>%
+  dplyr::summarise(
+    n_diseases = dplyr::n_distinct(disease),
+    diseases   = paste(sort(unique(disease)), collapse = ", "),
+    .groups = "drop"
+  )
+stopifnot("`TF` missing from diseases_per_TF" = "TF" %in% names(diseases_per_TF))
+cat("[checkpoint] diseases_per_TF columns:", paste(names(diseases_per_TF), collapse = ", "), "\n")
+
+# 7. best (highest) RSS score for each TF across all diseases it appears in
+best_rss_per_TF <- dominant_celltype_per_TF_disease %>%
+  dplyr::group_by(TF) %>%
+  dplyr::slice_max(order_by = RSS, n = 1, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::select(TF, best_disease = disease, Best_RSS = RSS)
+stopifnot("`TF` missing from best_rss_per_TF" = "TF" %in% names(best_rss_per_TF))
+cat("[checkpoint] best_rss_per_TF columns:", paste(names(best_rss_per_TF), collapse = ", "), "\n")
+tf_summary <- diseases_per_TF %>%
+  dplyr::left_join(best_rss_per_TF, by = "TF")
+cat("[checkpoint] tf_summary columns:", paste(names(tf_summary), collapse = ", "), "\n")
+
+# 8. shared (>=2 diseases) vs unique (1 disease) regulons
+shared_final <- tf_summary %>%
+  dplyr::filter(n_diseases >= 2) %>%
+  dplyr::transmute(TF, Diseases = diseases, Best_RSS = round(Best_RSS, 2)) %>%
+  dplyr::arrange(TF)
+unique_final <- tf_summary %>%
+  dplyr::filter(n_diseases == 1) %>%
+  dplyr::transmute(TF, Disease = diseases, Best_RSS = round(Best_RSS, 2)) %>%
+  dplyr::arrange(TF)
+cat("shared_final built with", nrow(shared_final), "rows\n")
+cat("unique_final built with", nrow(unique_final), "rows\n")
+
+# 9. combine cell type and score into one text value per disease, e.g. "CD4: 0.90"
+celltype_score_combined <- dominant_celltype_per_TF_disease %>%
+  dplyr::mutate(CellType_Score = paste0(CellType, ": ", round(RSS, 2))) %>%
+  dplyr::select(TF, disease, CellType_Score) %>%
+  tidyr::pivot_wider(names_from = disease, values_from = CellType_Score)
+
+# 10. merge with the shared and unique TF tables
+final_table_shared <- shared_final %>%
+  dplyr::left_join(celltype_score_combined, by = "TF")
+final_table_unique <- unique_final %>%
+  dplyr::left_join(celltype_score_combined, by = "TF")
+cat("Shared regulons table rows:", nrow(final_table_shared), "\n")
+cat("Unique regulons table rows:", nrow(final_table_unique), "\n")
+
+dir.create("output/Fusion", recursive = TRUE, showWarnings = FALSE)
+write.csv(final_table_shared, "output/Fusion/shared_regulons_dominant_celltype.csv", row.names = FALSE)
+write.csv(final_table_unique, "output/Fusion/unique_regulons_dominant_celltype.csv", row.names = FALSE)
+final_table_unique <- read.csv("output/Fusion/unique_regulons_dominant_celltype.csv")
+final_table_shared <- read.csv("output/Fusion/shared_regulons_dominant_celltype.csv")
+
+
+```
+
+
+```{r}
+
+# plot: top 40 shared regulons, cell type + RSS score per disease
+library(dplyr)
+library(tidyr)
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+
+# top 40 TFs by Best_RSS, regulons present in ALL diseases sorted first
+top_n <- 40
+final_table_top <- final_table_shared %>%
+  arrange(desc(Best_RSS)) %>%
+  slice_head(n = top_n) %>%
+  mutate(n_diseases = lengths(strsplit(Diseases, ",\\s*"))) %>%
+  arrange(desc(n_diseases), desc(Best_RSS))
+
+names(final_table_top)[names(final_table_top) == "IPF.Upper"] <- "IPF.U"
+names(final_table_top)[names(final_table_top) == "IPF.Low"] <- "IPF.L"
+names(final_table_top)[names(final_table_top) == "SScILD.Upper"] <- "SScILD.U"
+names(final_table_top)[names(final_table_top) == "SScILD.Low"] <- "SScILD.L"
+
+disease_cols <- c(
+  "MS", "RA", "SS", "T1D", "SjD", "IPF.U", "IPF.L",
+  "SScILD.U", "SScILD.L"
+)
+
+# parse "CellType: Score" text into separate matrices
+parse_celltype <- function(x) {
+  sapply(strsplit(x, ": "), function(v) if (length(v) == 2) v[1] else NA)
+}
+parse_score <- function(x) {
+  sapply(strsplit(x, ": "), function(v) if (length(v) == 2) as.numeric(v[2]) else NA)
+}
+
+markers_present <- final_table_top$TF
+dom_ct_mat <- matrix(NA,
+  nrow = length(markers_present), ncol = length(disease_cols),
+  dimnames = list(markers_present, disease_cols)
+)
+score_mat <- matrix(NA,
+  nrow = length(markers_present), ncol = length(disease_cols),
+  dimnames = list(markers_present, disease_cols)
+)
+
+for (dcol in disease_cols) {
+  dom_ct_mat[, dcol] <- parse_celltype(final_table_top[[dcol]])
+  score_mat[, dcol] <- parse_score(final_table_top[[dcol]])
+}
+
+celltype_cols <- c(
+  "B Cells"             = "gold",
+  "CD4"                 = "olivedrab2",
+  "CD8"                 = "tomato",
+  "NK Cells"            = "magenta",
+  "Mono/Mac"            = "darkblue",
+  "Mast Cells"          = "#FDBF6F",
+  "Proliferating Cells" = "#B15928",
+  "Endothelial Cells"   = "#E31A1C",
+  "Fibroblasts"         = "cyan",
+  "Mural Cells"         = "#1F78B4",
+  "Epithelial Cells"    = "mediumpurple2"
+)
+
+# defensive: strip stray backticks/newlines that broke color parsing before
+celltype_cols <- trimws(gsub("[`\r\n]", "", celltype_cols))
+names(celltype_cols) <- c(
+  "B Cells", "CD4", "CD8", "NK Cells", "Mono/Mac",
+  "Mast Cells", "Proliferating Cells", "Endothelial Cells",
+  "Fibroblasts", "Mural Cells", "Epithelial Cells"
+)
+
+stopifnot(all(grepl("^(#[0-9A-Fa-f]{6}|[a-zA-Z]+[0-9]*)$", celltype_cols)))
+
+cluster_mat <- score_mat
+cluster_mat[is.na(cluster_mat)] <- 0
+
+present_celltypes <- intersect(names(celltype_cols), unique(na.omit(as.vector(dom_ct_mat))))
+
+# bubble = solid color sized by RSS; a grey "x" marks a TF absent in that
+# disease - the "x" stays grey on purpose (it's the same "not present"
+# marker color used in the absent-legend below), only the LABEL text
+# (row/column names, legend titles/labels) is switched to black + bold
+cell_fun <- function(j, i, x, y, w, h, fill) {
+  ct <- dom_ct_mat[i, j]
+  if (is.na(ct)) {
+    grid::grid.text(
+      "x",
+      x = x, y = y,
+      gp = grid::gpar(col = "grey60", fontsize = 9, fontface = "bold")
+    )
+    return(invisible(NULL))
+  }
+  sc <- score_mat[i, j]
+  grid::grid.circle(
+    x = x, y = y,
+    r = sc * 0.42 * min(grid::unit.c(w, h)),
+    gp = grid::gpar(fill = celltype_cols[ct], col = celltype_cols[ct])
+  )
+}
+
+ht <- Heatmap(
+  cluster_mat,
+  name = "blank",
+  col = colorRamp2(c(0, 1), c("white", "white")),
+  rect_gp = gpar(type = "none"),
+  cell_fun = cell_fun,
+  show_heatmap_legend = FALSE,
+  row_names_gp = gpar(fontsize = 14, fontface = "bold", col = "black"),
+  column_names_gp = gpar(fontsize = 14, fontface = "bold", col = "black"),
+  column_names_rot = 90,
+  # reserves enough room below the heatmap for the full, rotated disease
+  # names (column_names_rot = 90 makes them run vertically downward) -
+  # without this, ComplexHeatmap can size that area too tight for the
+  # longest name (e.g. "SScILD.U"), and it gets clipped at the page edge
+  column_names_max_height = max_text_width(
+    colnames(cluster_mat),
+    gp = gpar(fontsize = 10, fontface = "bold")
+  ) + unit(4, "mm"),
+  border = TRUE,
+  cluster_rows = TRUE,
+  cluster_columns = TRUE,
+  clustering_distance_rows = "euclidean",
+  clustering_distance_columns = "euclidean",
+  clustering_method_rows = "ward.D2",
+  clustering_method_columns = "ward.D2",
+  show_row_dend = TRUE,
+  show_column_dend = TRUE,
+  row_dend_width = unit(10, "mm"),
+  column_dend_height = unit(8, "mm"),
+  row_gap = unit(0.5, "mm"),
+  width = unit(ncol(cluster_mat) * 16, "mm"),
+  height = unit(nrow(cluster_mat) * 5, "mm")
+)
+
+lgd_celltype <- Legend(
+  labels = present_celltypes,
+  legend_gp = gpar(fill = celltype_cols[present_celltypes]),
+  title = "cell type",
+  title_gp = gpar(fontsize = 10, fontface = "bold", col = "black"),
+  labels_gp = gpar(fontsize = 9, fontface = "bold", col = "black")
+)
+
+size_breaks <- c(0.2, 0.4, 0.6, 0.8, 1.0)
+lgd_size <- Legend(
+  labels = as.character(size_breaks),
+  title = "RSS score",
+  type = "points",
+  pch = 16,
+  size = unit(size_breaks * 0.42 * 4, "mm"),
+  legend_gp = gpar(col = "grey40", fill = "grey70"),
+  title_gp = gpar(fontsize = 10, fontface = "bold", col = "black"),
+  labels_gp = gpar(fontsize = 14, fontface = "bold", col = "black")
+)
+
+lgd_absent <- Legend(
+  labels = "Not present",
+  type = "points",
+  pch = 4,
+  legend_gp = gpar(col = "grey60", fontsize = 14),
+  title = "",
+  labels_gp = gpar(fontsize = 14, fontface = "bold", col = "black")
+)
+
+draw(ht,
+  annotation_legend_list = list(lgd_celltype, lgd_size, lgd_absent),
+  heatmap_legend_side = "right", annotation_legend_side = "right"
+)
+
+plot_w <- 18
+plot_h <- max(8, top_n * 0.22) + 1.2
+
+pdf("output/Fusion/shared_regulons_top40.pdf", width = plot_w, height = plot_h)
+draw(ht,
+  annotation_legend_list = list(lgd_celltype, lgd_size, lgd_absent),
+  heatmap_legend_side = "right", annotation_legend_side = "right",
+  padding = unit(c(8, 2, 2, 2), "mm")
+)
+dev.off()
+
+
+
+```
+
+
+## 16. Shared regulons vs TLS target genes
+
+```{r}
+
+# 1. count, for each shared TF, how many TLS-list genes it targets
+library(dplyr)
+library(purrr)
+library(tidyr)
+
+parse_target_genes <- function(x) {
+  if (is.na(x) || x == "") {
+    return(character(0))
+  }
+  m <- gregexpr("(?<=\\(')[^']+(?=')", x, perl = TRUE)
+  regmatches(x, m)[[1]]
+}
+
+load_disease_regulons <- function(folder_parts, label) {
+  path <- file.path(
+    "GRN_SCENIC", do.call(file.path, as.list(folder_parts)),
+    "output", "regulons.csv"
+  )
+  df <- read.csv(path, skip = 1, header = TRUE)
+  names(df)[1:2] <- c("TF", "MotifID")
+  df %>%
+    dplyr::filter(TargetGenes != "") %>%
+    dplyr::transmute(TF, target = purrr::map(TargetGenes, parse_target_genes)) %>%
+    tidyr::unnest(target) %>%
+    dplyr::distinct(TF, target) %>%
+    dplyr::mutate(disease = label)
+}
+
+disease_paths <- list(
+  MS       = "MS",
+  RA       = "RA",
+  SS       = "SS",
+  T1D      = "T1D",
+  SjD      = "SjD",
+  IPF.U    = c("IPF", "Upper"),
+  IPF.L    = c("IPF", "Low"),
+  SScILD.U = c("SScILD", "Upper"),
+  SScILD.L = c("SScILD", "Low")
+)
+
+regulon_list <- list()
+for (label in names(disease_paths)) {
+  cat("loading:", label, "... ")
+  result <- tryCatch(load_disease_regulons(disease_paths[[label]], label),
+    error = function(e) e
+  )
+  if (inherits(result, "error")) {
+    cat("FAILED -", conditionMessage(result), "\n")
+  } else {
+    cat("ok,", nrow(result), "rows\n")
+    regulon_list[[label]] <- result
+  }
+}
+regulon_long <- dplyr::bind_rows(regulon_list)
+cat("\ntotal rows:", nrow(regulon_long), "\n")
+cat("diseases loaded:", paste(unique(regulon_long$disease), collapse = ", "), "\n")
+
+# which TLS genes are targets of the shared regulons
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(stringr)
+
+final_table_shared <- read.csv("output/Fusion/shared_regulons_dominant_celltype.csv")
+
+core_threshold <- 6
+tf_disease_counts <- regulon_long %>%
+  dplyr::distinct(TF, disease) %>%
+  dplyr::count(TF, name = "n_diseases")
+core_tfs <- tf_disease_counts %>%
+  dplyr::filter(n_diseases >= core_threshold) %>%
+  dplyr::pull(TF)
+cat("core_tfs (>=", core_threshold, "diseases, from regulon_long):", length(core_tfs), "TFs\n")
+
+disease_cols <- c(
+  "IPF.Low", "IPF.Upper", "MS", "RA", "SS",
+  "SScILD.Low", "SScILD.Upper", "SjD", "T1D"
+)
+celltype_long <- final_table_shared %>%
+  tidyr::pivot_longer(
+    cols = dplyr::all_of(disease_cols),
+    names_to = "disease", values_to = "cell_rss"
+  ) %>%
+  dplyr::filter(!is.na(cell_rss), cell_rss != "") %>%
+  dplyr::mutate(
+    CellType = stringr::str_extract(cell_rss, "^[^:]+"),
+    RSS      = as.numeric(stringr::str_extract(cell_rss, "[0-9.]+$"))
+  ) %>%
+  dplyr::select(TF, disease, CellType, RSS)
+
+dominant_celltype_per_TF <- celltype_long %>%
+  dplyr::group_by(TF) %>%
+  dplyr::slice_max(order_by = RSS, n = 1, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::select(TF, dominant_celltype = CellType, dominant_RSS = RSS)
+cat("dominant cell type recovered for", nrow(dominant_celltype_per_TF), "TFs\n")
+
+stopifnot("regulon_long not found - run the loader first" = exists("regulon_long"))
+
+# TLS marker groups
+germinal_center <- c(
+  "AID", "BCL6", "PAX5", "CD40LG", "AICDA", "MYC",
+  "IRF8", "S1PR2", "ICOS", "CXCR4", "CXCR5"
+)
+inflammation <- c(
+  "TNF", "IL1B", "IL6", "IL7", "IL8", "IL12", "IL17",
+  "IFNG", "TGFB", "CCL2", "CCL3", "CCL4", "CCL5",
+  "ICAM1", "VCAM1", "SELE"
+)
+lymphoid_chemokines <- c(
+  "CXCL13", "CCL21", "CCL19", "CXCL12",
+  "CXCR5", "CCR7", "CXCR4"
+)
+hev <- c(
+  "NTAN1", "MADCAM1", "CHST4", "GLYCAM1", "FUT7", "CHST2",
+  "MEOX2", "TSPAN7", "ANKRD43", "ZNF280C"
+)
+fdc <- c(
+  "CD21", "CD23", "CR1", "CR2", "CD35", "FDCSP",
+  "CXCL13", "CD54", "ICAM1", "FCER2"
+)
+
+marker_groups <- list(
+  germinal_center     = germinal_center,
+  inflammation        = inflammation,
+  lymphoid_chemokines = lymphoid_chemokines,
+  hev                 = hev,
+  fdc                 = fdc
+)
+
+tls_genes_long <- purrr::imap_dfr(
+  marker_groups,
+  ~ data.frame(category = .y, gene = .x)
+)
+
+# restrict to the shared/core TFs only
+regulon_core <- regulon_long %>%
+  dplyr::filter(TF %in% core_tfs)
+
+# overlap: which TLS genes are targets of a shared TF, and in which disease(s)
+tf_gene_overlap <- regulon_core %>%
+  dplyr::inner_join(tls_genes_long,
+    by = c("target" = "gene"),
+    relationship = "many-to-many"
+  ) %>%
+  dplyr::distinct(TF, category, target, disease) %>%
+  dplyr::arrange(category, TF, target) %>%
+  dplyr::left_join(dominant_celltype_per_TF, by = "TF")
+
+cat("Matches (shared TF -> TLS gene, per disease, with dominant cell type):\n")
+print(tf_gene_overlap)
+cat("\nRows per disease (sanity check - should be non-zero for all 9):\n")
+print(tf_gene_overlap %>% dplyr::count(disease))
+
+# per-TF count of distinct TLS targets
+tf_tls_target_counts <- tf_gene_overlap %>%
+  dplyr::distinct(TF, target) %>%
+  dplyr::count(TF, name = "n_tls_targets")
+
+# final table: one row per (TF, category, target), with dominant cell type/RSS
+# and total TLS-target count attached
+tf_tls_full_table <- tf_gene_overlap %>%
+  dplyr::distinct(TF, category, target, dominant_celltype, dominant_RSS) %>%
+  dplyr::left_join(tf_tls_target_counts, by = "TF") %>%
+  dplyr::arrange(dplyr::desc(n_tls_targets), TF, category, target)
+
+cat("\nPreview of final table:\n")
+print(head(tf_tls_full_table, 20))
+
+write.csv(tf_tls_full_table, "GRN_SCENIC/TF_TLS_targets_by_category_celltype.csv", row.names = FALSE)
+
+
+```
+
+
+```{r}
+
+# heatmap: number of TLS targets per shared TF, per disease
+library(dplyr)
+library(tidyr)
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+
+tf_disease_tls_counts <- tf_gene_overlap %>%
+  dplyr::distinct(TF, target, disease) %>%
+  dplyr::count(TF, disease, name = "n_tls_targets_in_disease")
+
+top_n_tf <- 40
+top_tfs <- tf_tls_target_counts %>%
+  dplyr::arrange(dplyr::desc(n_tls_targets)) %>%
+  dplyr::slice_head(n = top_n_tf) %>%
+  dplyr::pull(TF)
+
+disease_levels <- c(
+  "MS", "RA", "SS", "T1D", "SjD",
+  "IPF.U", "IPF.L", "SScILD.U", "SScILD.L"
+)
+
+heatmap_data <- tf_disease_tls_counts %>%
+  dplyr::filter(TF %in% top_tfs) %>%
+  tidyr::complete(TF = top_tfs, disease = disease_levels, fill = list(n_tls_targets_in_disease = 0))
+
+mat_df <- heatmap_data %>%
+  tidyr::pivot_wider(names_from = disease, values_from = n_tls_targets_in_disease)
+
+mat <- as.data.frame(mat_df)
+rownames(mat) <- mat$TF
+mat$TF <- NULL
+mat <- as.matrix(mat)
+mat <- mat[top_tfs, disease_levels]
+
+col_fun <- circlize::colorRamp2(c(0, max(mat)), c("white", "#08519C"))
+
+# cell_fun draws the count number on top of the color fill directly
+cell_fun <- function(j, i, x, y, w, h, fill) {
+  grid::grid.text(mat[i, j], x, y, gp = grid::gpar(
+    fontsize = 9,
+    col = ifelse(mat[i, j] > max(mat) * 0.5, "white", "black")
+  ))
+}
+
+ht <- Heatmap(
+  mat,
+  name = "Count",
+  col = col_fun,
+  cell_fun = cell_fun,
+  cluster_rows = TRUE,
+  cluster_columns = FALSE,
+  show_row_dend = TRUE,
+  row_names_side = "right",
+  row_names_gp = gpar(fontsize = 10),
+  column_names_gp = gpar(fontsize = 11),
+  column_names_rot = 90,
+  border = TRUE
+)
+
+pdf("GRN_SCENIC/TF_TLS_count_heatmap.pdf", width = 10, height = 12)
+draw(ht)
+dev.off()
+
+
+
+```
+
+
+```{r}
+
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(ggplot2)
+library(stringr)
+
+final_table_shared <- read.csv("output/Fusion/shared_regulons_dominant_celltype.csv")
+
+core_threshold <- 6
+tf_disease_counts <- regulon_long %>%
+  dplyr::distinct(TF, disease) %>%
+  dplyr::count(TF, name = "n_diseases")
+core_tfs <- tf_disease_counts %>%
+  dplyr::filter(n_diseases >= core_threshold) %>%
+  dplyr::pull(TF)
+
+disease_cols <- c(
+  "IPF.Low", "IPF.Upper", "MS", "RA", "SS",
+  "SScILD.Low", "SScILD.Upper", "SjD", "T1D"
+)
+
+celltype_long <- final_table_shared %>%
+  tidyr::pivot_longer(
+    cols = dplyr::all_of(disease_cols),
+    names_to = "disease", values_to = "cell_rss"
+  ) %>%
+  dplyr::filter(!is.na(cell_rss), cell_rss != "") %>%
+  dplyr::mutate(
+    CellType = stringr::str_extract(cell_rss, "^[^:]+"),
+    RSS      = as.numeric(stringr::str_extract(cell_rss, "[0-9.]+$"))
+  ) %>%
+  dplyr::select(TF, disease, CellType, RSS) %>%
+  dplyr::mutate(disease = dplyr::case_when(
+    disease == "IPF.Upper"    ~ "IPF.U",
+    disease == "IPF.Low"      ~ "IPF.L",
+    disease == "SScILD.Upper" ~ "SScILD.U",
+    disease == "SScILD.Low"   ~ "SScILD.L",
+    TRUE ~ disease
+  ))
+
+dominant_celltype_per_TF <- celltype_long %>%
+  dplyr::group_by(TF) %>%
+  dplyr::slice_max(order_by = RSS, n = 1, with_ties = FALSE) %>%
+  dplyr::ungroup() %>%
+  dplyr::select(TF, dominant_celltype = CellType, dominant_RSS = RSS)
+
+germinal_center     <- c("AID", "BCL6", "PAX5", "CD40LG", "AICDA", "MYC", "IRF8", "S1PR2", "ICOS", "CXCR4", "CXCR5")
+inflammation        <- c("TNF", "IL1B", "IL6", "IL7", "IL8", "IL12", "IL17", "IFNG", "TGFB", "CCL2", "CCL3", "CCL4", "CCL5", "ICAM1", "VCAM1", "SELE")
+lymphoid_chemokines <- c("CXCL13", "CCL21", "CCL19", "CXCL12", "CXCR5", "CCR7", "CXCR4")
+hev                 <- c("NTAN1", "MADCAM1", "CHST4", "GLYCAM1", "FUT7", "CHST2", "MEOX2", "TSPAN7", "ANKRD43", "ZNF280C")
+fdc                 <- c("CD21", "CD23", "CR1", "CR2", "CD35", "FDCSP", "CXCL13", "CD54", "ICAM1", "FCER2")
+
+marker_groups <- list(
+  germinal_center     = germinal_center,
+  inflammation        = inflammation,
+  lymphoid_chemokines = lymphoid_chemokines,
+  hev                 = hev,
+  fdc                 = fdc
+)
+
+tls_genes_long <- purrr::imap_dfr(marker_groups, ~ data.frame(category = .y, gene = .x))
+
+regulon_core <- regulon_long %>% dplyr::filter(TF %in% core_tfs)
+
+tf_gene_overlap <- regulon_core %>%
+  dplyr::inner_join(tls_genes_long, by = c("target" = "gene"), relationship = "many-to-many") %>%
+  dplyr::distinct(TF, category, target, disease) %>%
+  dplyr::arrange(category, TF, target) %>%
+  dplyr::left_join(dominant_celltype_per_TF, by = "TF")
+
+tf_tls_target_counts <- tf_gene_overlap %>%
+  dplyr::distinct(TF, target) %>%
+  dplyr::count(TF, name = "n_tls_targets")
+
+top_n_tf <- 10
+top10_tfs <- tf_tls_target_counts %>%
+  dplyr::arrange(dplyr::desc(n_tls_targets)) %>%
+  dplyr::slice_head(n = top_n_tf) %>%
+  dplyr::pull(TF)
+
+top10_tls_overlap <- tf_gene_overlap %>%
+  dplyr::filter(TF %in% top10_tfs) %>%
+  dplyr::arrange(category, TF, target)
+
+top_n_gene <- 5
+gene_tf_counts <- top10_tls_overlap %>%
+  dplyr::distinct(TF, category, target) %>%
+  dplyr::count(category, target, name = "n_tfs_targeting")
+
+top5_genes_per_category <- gene_tf_counts %>%
+  dplyr::group_by(category) %>%
+  dplyr::slice_max(order_by = n_tfs_targeting, n = top_n_gene, with_ties = FALSE) %>%
+  dplyr::ungroup()
+
+plot_data <- top10_tls_overlap %>%
+  dplyr::inner_join(top5_genes_per_category %>% dplyr::select(category, target),
+    by = c("category", "target")
+  ) %>%
+  dplyr::distinct(TF, category, target, disease) %>%
+  dplyr::left_join(celltype_long %>% dplyr::select(TF, disease, CellType, RSS),
+    by = c("TF", "disease")
+  ) %>%
+  dplyr::rename(RSS_in_disease = RSS, CellType_in_disease = CellType)
+
+disease_levels <- c("MS", "RA", "SS", "T1D", "SjD", "IPF.U", "IPF.L", "SScILD.U", "SScILD.L")
+plot_data$TF      <- factor(plot_data$TF, levels = top10_tfs)
+plot_data$disease <- factor(plot_data$disease, levels = disease_levels)
+plot_data$RSS_in_disease <- pmin(pmax(plot_data$RSS_in_disease, 0), 1)
+
+# same hex values as every other plot on the poster - not touched
+celltype_cols <- c(
+  "B Cells"             = "gold",
+  "CD4"                 = "olivedrab2",
+  "CD8"                 = "tomato",
+  "NK Cells"            = "magenta",
+  "Mono/Mac"            = "darkblue",
+  "Mast Cells"          = "#FDBF6F",
+  "Proliferating Cells" = "#B15928",
+  "Endothelial Cells"   = "#E31A1C",
+  "Fibroblasts"         = "cyan",
+  "Mural Cells"         = "#1F78B4",
+  "Epithelial Cells"    = "mediumpurple2"
+)
+
+# only legend swatches for cell types that actually occur in this figure
+present_celltypes <- intersect(
+  names(celltype_cols),
+  as.character(unique(plot_data$CellType_in_disease[!is.na(plot_data$CellType_in_disease)]))
+)
+
+dummy_celltype <- data.frame(
+  TF                  = plot_data$TF[1],
+  target              = plot_data$target[1],
+  category            = plot_data$category[1],
+  disease             = plot_data$disease[1],
+  CellType_in_disease = factor(present_celltypes, levels = present_celltypes)
+)
+
+# TRANSPOSED LAYOUT, per your request:
+#   x axis (bottom)   = Target Gene
+#   y axis (left)     = Transcription Factor
+#   facet columns (top)   = category (marker group)
+#   facet rows (right, vertical text) = disease
+# facet_grid's defaults already put the row-facet strip (disease) on the
+# RIGHT with vertical (rotated) text and the column-facet strip (category)
+# on TOP with horizontal text - no "switch" needed, this is just
+# facet_grid(disease ~ category) instead of facet_grid(category ~ disease)
+p_final <- ggplot(plot_data, aes(x = target, y = TF)) +
+  geom_point(aes(size = RSS_in_disease, color = CellType_in_disease),
+    show.legend = c(size = TRUE, colour = FALSE)
+  ) +
+  geom_point(
+    data = dummy_celltype,
+    aes(x = target, y = TF, color = CellType_in_disease),
+    size = 5, alpha = 0, inherit.aes = FALSE
+  ) +
+  facet_grid(disease ~ category, scales = "free", space = "free") +
+  scale_color_manual(values = celltype_cols, limits = present_celltypes, drop = TRUE) +
+  scale_size_continuous(
+    name   = "RSS",
+    range  = c(3.5, 9),
+    breaks = c(0.2, 0.4, 0.6, 0.8, 1.0),
+    limits = c(0, 1)
+  ) +
+  guides(
+    size  = guide_legend(order = 1),
+    color = guide_legend(order = 2, override.aes = list(alpha = 1, size = 6))
+  ) +
+  labs(x = "Target Gene", y = "Transcription Factor", color = "Cell type") +
+  theme_bw(base_size = 22) +
+  theme(
+    axis.text.x   = element_text(angle = 45, hjust = 1, vjust = 1, size = 30, face = "bold", color = "black"),
+    axis.text.y   = element_text(size = 20, face = "bold", color = "black"),
+    axis.title    = element_text(size = 26, face = "bold", color = "black"),
+    panel.grid.major  = element_line(color = "grey88", linewidth = 0.3),
+    panel.grid.minor  = element_blank(),
+    panel.border      = element_rect(color = "grey65", fill = NA, linewidth = 0.4),
+    panel.spacing.x   = unit(3, "mm"),
+    panel.spacing.y   = unit(2, "mm"),
+    strip.background  = element_rect(fill = "grey90", color = "grey40", linewidth = 0.3),
+    strip.text.x      = element_text(size = 30, face = "bold", color = "black"),
+    strip.text.y      = element_text(angle = -90, size = 30, face = "bold", color = "black"),
+    legend.title      = element_text(size = 22, face = "bold", color = "black"),
+    legend.text       = element_text(size = 20, face = "bold", color = "black"),
+    legend.key.size   = unit(9, "mm")
+  )
+
+ggsave("GRN_SCENIC/TLS_target.pdf", p_final, width = 30, height =25, limitsize = FALSE)
+
+
+```
+
+
+## 17. Upset plot of shared regulons
+
+```{r}
+library(UpSetR)
+
+pdf("output/Fusion/upset_regulons_combinations.pdf",
+  width = 14, height = 12,
+  onefile = FALSE
+)
+
+upset(
+  fromList(tf_list),
+  nsets = length(tf_list),
+  nintersects = 30,
+  order.by = "freq",
+  mb.ratio = c(0.5, 0.5), # more room for set size bars on the left
+  text.scale = c(1.8, 1.4, 1.4, 1.2, 1.5, 1.3),
+  point.size = 3.5,
+  line.size = 1.2,
+  main.bar.color = "#993404",
+  sets.bar.color = "#2c7fb8",
+  matrix.color = "black",
+  shade.color = "grey85",
+  set_size.show = TRUE,
+  set_size.scale_max = max(sapply(tf_list, length)) * 1.15 # headroom so numbers aren't cut off
+)
+
+dev.off()
+```
+
+
+## 18. Save the final merged object
 
 ```{r}
 saveRDS(Fu, file = "data/process/SeuratObjects/Fusion/F_process.rds")

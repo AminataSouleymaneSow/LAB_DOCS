@@ -464,6 +464,7 @@ gprof_GO <- gprof_results_clean %>%
   filter(intersection_size >= 3) %>%
   arrange(p_value)
 write.csv(gprof_GO, "CCC/SjD/output/PathwaysGO.csv", row.names = FALSE)
+
 ```
 
 ```{r}

@@ -96,10 +96,10 @@ ggsave(filename = "output/Ln_au_UMAP.pdf", plot = P, height = 8, width = 10)
 ```
 
 
-
 ## 7. Shared cell types across diseases
 
 ```{r}
+
 library(dplyr)
 library(tidyr)
 library(pheatmap)
@@ -294,6 +294,259 @@ dev.off()
 
 
 ```{r}
+
+library(dplyr)
+library(tidyr)
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+
+# close any graphics device left open
+while (!is.null(dev.list())) dev.off()
+
+# exclude the same cell types used throughout the project
+excluded_celltypes <- c(
+  "Glial Cells", "Neurons", "Immune Cells", "Melanocytes",
+  "Keratinocytes", "Endocrine Cells", "Smooth Muscle Cells",
+  "Plasma Cells"
+)
+meta_filtered <- LN_Au@meta.data %>%
+  filter(!General %in% excluded_celltypes)
+
+# count how many datasets share each cell type
+tab <- table(meta_filtered$General, meta_filtered$orig.ident)
+celltype_disease_table <- data.frame(
+  General    = rownames(tab),
+  n_diseases = rowSums(tab > 0),
+  diseases   = apply(tab > 0, 1, function(x) paste(colnames(tab)[x], collapse = ", ")),
+  row.names  = NULL
+)
+
+# keep only shared cell types (present in >=2 datasets)
+shared_celltypes <- celltype_disease_table$General[celltype_disease_table$n_diseases >= 2]
+write.csv(
+  celltype_disease_table[celltype_disease_table$n_diseases >= 2, ],
+  file = "output/LN_Au/shared_celltype.csv",
+  row.names = FALSE
+)
+
+count_tbl_shared <- meta_filtered %>%
+  filter(General %in% shared_celltypes) %>%
+  dplyr::count(General, orig.ident) %>%
+  filter(n >= 2)
+
+count_mat_shared <- count_tbl_shared %>%
+  pivot_wider(names_from = orig.ident, values_from = n, values_fill = 0) %>%
+  as.data.frame()
+rownames(count_mat_shared) <- count_mat_shared$General
+count_mat_shared$General <- NULL
+count_mat_shared <- as.matrix(count_mat_shared)
+
+# percentage of cells per dataset
+total_per_disease <- meta_filtered %>%
+  dplyr::count(orig.ident) %>%
+  tibble::deframe()
+total_per_disease <- total_per_disease[colnames(count_mat_shared)]
+percent_mat_shared <- round(sweep(count_mat_shared, 2, total_per_disease, FUN = "/") * 100, 1)
+
+# number of datasets in which each cell type is present
+n_datasets <- 10
+n_present <- rowSums(count_mat_shared > 0)
+col_presence <- colorRamp2(c(1, n_datasets), c("#DEEBF7", "#08306B"))
+
+presence_anno <- rowAnnotation(
+  presence = anno_simple(
+    n_present,
+    col = col_presence,
+    pch = as.character(n_present),
+    pt_gp = gpar(fontsize = 18, fontface = "bold",
+                 col = ifelse(n_present >= 6, "white", "black")),
+    width = unit(14, "mm")
+  ),
+  show_annotation_name = FALSE,
+  show_legend = FALSE
+)
+
+# heatmap
+max_pct <- max(percent_mat_shared)
+col_percent <- colorRamp2(
+  c(0, max_pct / 2, max_pct),
+  c("#FFF5F0", "#FB6A4A", "#99000D")
+)
+
+ht <- Heatmap(
+  percent_mat_shared,
+  name = "% of cells",
+  col = col_percent,
+  cluster_rows = FALSE,
+  cluster_columns = TRUE,
+  show_column_dend = FALSE,
+  left_annotation = presence_anno,
+  row_names_side = "right",
+  row_names_gp = gpar(fontsize = 18, fontface = "bold", col = "black"),
+  column_labels = gsub("LymphNodes", "Lymph Node", colnames(percent_mat_shared)),
+  column_names_gp = gpar(fontsize = 18, fontface = "bold", col = "black"),
+  column_names_rot = 45,
+  rect_gp = gpar(col = "white", lwd = 2),
+  border = TRUE,
+  cell_fun = function(j, i, x, y, width, height, fill) {
+    v <- percent_mat_shared[i, j]
+    grid.text(v, x, y,
+              gp = gpar(fontsize = 16, fontface = "bold",
+                        col = ifelse(v > max_pct * 0.6, "white", "black")))
+  },
+  heatmap_legend_param = list(
+    title = "% of cells",
+    title_gp = gpar(fontsize = 16, fontface = "bold", col = "black"),
+    labels_gp = gpar(fontsize = 14, fontface = "bold", col = "black"),
+    legend_height = unit(50, "mm"),
+    grid_width = unit(7, "mm")
+  )
+)
+
+pdf("output/LN_AU.pdf", width = 14, height = 13)
+ht_drawn <- draw(ht, padding = unit(c(4, 4, 4, 4), "mm"))
+
+# black frame around the Lymph Node column
+col_order <- column_order(ht_drawn)
+lymph_pos <- which(colnames(percent_mat_shared)[col_order] == "LymphNodes")
+n_col <- ncol(percent_mat_shared)
+decorate_heatmap_body("% of cells", {
+  grid.rect(
+    x = unit((lymph_pos - 0.5) / n_col, "npc"),
+    width = unit(1 / n_col, "npc"),
+    gp = gpar(col = "black", fill = NA, lwd = 4)
+  )
+})
+dev.off()
+
+```
+
+
+```{r}
+
+library(dplyr)
+library(tidyr)
+library(ComplexHeatmap)
+library(circlize)
+library(grid)
+
+# exclude the same cell types used throughout the project
+excluded_celltypes <- c(
+  "Glial Cells", "Neurons", "Immune Cells", "Melanocytes",
+  "Keratinocytes", "Endocrine Cells", "Smooth Muscle Cells",
+  "Plasma Cells"
+)
+meta_filtered <- LN_Au@meta.data %>%
+  filter(!General %in% excluded_celltypes)
+
+# count how many datasets share each cell type
+tab <- table(meta_filtered$General, meta_filtered$orig.ident)
+celltype_disease_table <- data.frame(
+  General    = rownames(tab),
+  n_diseases = rowSums(tab > 0),
+  diseases   = apply(tab > 0, 1, function(x) paste(colnames(tab)[x], collapse = ", ")),
+  row.names  = NULL
+)
+
+# keep only shared cell types (present in >=2 datasets)
+shared_celltypes <- celltype_disease_table$General[celltype_disease_table$n_diseases >= 2]
+write.csv(
+  celltype_disease_table[celltype_disease_table$n_diseases >= 2, ],
+  file = "output/LN_Au/shared_celltype.csv",
+  row.names = FALSE
+)
+
+count_tbl_shared <- meta_filtered %>%
+  filter(General %in% shared_celltypes) %>%
+  dplyr::count(General, orig.ident) %>%
+  filter(n >= 2)
+
+count_mat_shared <- count_tbl_shared %>%
+  pivot_wider(names_from = orig.ident, values_from = n, values_fill = 0) %>%
+  as.data.frame()
+rownames(count_mat_shared) <- count_mat_shared$General
+count_mat_shared$General <- NULL
+count_mat_shared <- as.matrix(count_mat_shared)
+
+# percentage of cells per dataset
+total_per_disease <- meta_filtered %>%
+  dplyr::count(orig.ident) %>%
+  tibble::deframe()
+total_per_disease <- total_per_disease[colnames(count_mat_shared)]
+percent_mat_shared <- round(sweep(count_mat_shared, 2, total_per_disease, FUN = "/") * 100, 1)
+
+# number of datasets in which each cell type is present
+n_datasets <- 10
+n_present <- rowSums(count_mat_shared > 0)
+col_presence <- colorRamp2(c(1, n_datasets), c("#DEEBF7", "#08306B"))
+
+presence_anno <- rowAnnotation(
+  presence = anno_simple(
+    n_present,
+    col = col_presence,
+    pch = as.character(n_present),
+    pt_gp = gpar(fontsize = 12, fontface = "bold",
+                 col = ifelse(n_present >= 6, "white", "black")),
+    width = unit(10, "mm")
+  ),
+  show_annotation_name = FALSE,
+  show_legend = FALSE
+)
+
+max_val <- max(percent_mat_shared)
+col_percent <- colorRamp2(seq(0, max_val, length.out = 3), c("grey", "red", "red3"))
+legend_breaks <- pretty(c(0, max_val))
+legend_breaks <- legend_breaks[legend_breaks <= max_val]
+
+ht <- Heatmap(
+  percent_mat_shared,
+  name = "% of cells",
+  col = col_percent,
+  cluster_rows = FALSE,
+  cluster_columns = TRUE,
+  left_annotation = presence_anno,
+  column_labels = gsub("LymphNodes", "Lymph Node", colnames(percent_mat_shared)),
+  row_names_side = "right",
+  row_names_gp = gpar(fontsize = 16, fontface = "bold", col = "black"),
+  column_names_gp = gpar(fontsize = 16, fontface = "bold", col = "black"),
+  rect_gp = gpar(col = NA),
+  cell_fun = function(j, i, x, y, width, height, fill) {
+    grid.text(percent_mat_shared[i, j], x, y,
+              gp = gpar(fontsize = 14, fontface = "bold", col = "black"))
+  },
+  heatmap_legend_param = list(
+    at = legend_breaks,
+    labels = paste0(legend_breaks, "%"),
+    title_gp = gpar(fontsize = 12, fontface = "bold", col = "black"),
+    labels_gp = gpar(fontsize = 12, fontface = "bold", col = "black")
+  )
+)
+
+pdf("output/LN_Au/HEATMAP_LN_Au.pdf", width = 12, height = 12)
+ht_drawn <- draw(ht)
+
+# black outline around the Lymph Node column, after clustering
+col_ord <- column_order(ht_drawn)
+lymph_pos <- which(colnames(percent_mat_shared)[col_ord] == "LymphNodes")
+n_col <- ncol(percent_mat_shared)
+
+decorate_heatmap_body("% of cells", {
+  grid.rect(
+    x = unit((lymph_pos - 0.5) / n_col, "npc"),
+    width = unit(1 / n_col, "npc"),
+    height = unit(1, "npc"),
+    gp = gpar(col = "black", fill = NA, lwd = 3)
+  )
+})
+dev.off()
+
+
+```
+
+
+
+```{r}
 # UMAP colored by general cell type
 
 library(harmony)
@@ -378,8 +631,6 @@ print(p_labeled)
 dev.off()
 
 ```
-
-
 
 
 ## 8. Correlation between cell types
@@ -696,40 +947,55 @@ ggsave("CCC/LN_Au/venn_Diagramme.pdf", plot = p,
 
 
 ```{r}
-
 library(dplyr)
 library(ggplot2)
 
+# interactions per group
 au_interactions <- unique(all_data$interaction[all_data$disease != "Lymph Node"])
 ln_interactions <- unique(all_data$interaction[all_data$disease == "Lymph Node"])
 shared <- intersect(ln_interactions, au_interactions)
-total_union <- length(union(ln_interactions, au_interactions))
 
+# percentages within each group
 plot_df <- data.frame(
   group    = rep(c("Lymph Node", "Autoimmune"), each = 2),
   category = rep(c("Shared interactions", "Unique interactions"), times = 2),
   n        = c(length(shared), length(setdiff(ln_interactions, shared)),
                length(shared), length(setdiff(au_interactions, shared)))
 ) %>%
-  dplyr::mutate(pct = round(100 * n / total_union, 1),
-                label = paste0(n, "\n(", pct, "%)"))
+  dplyr::group_by(group) %>%
+  dplyr::mutate(pct   = round(100 * n / sum(n), 1),
+                label = paste0(pct, "%")) %>%
+  dplyr::ungroup() %>%
+  dplyr::mutate(category = factor(category, levels = c("Unique interactions", "Shared interactions")))
 
-p <- ggplot(plot_df, aes(x = group, y = n, fill = category)) +
+big   <- plot_df %>% dplyr::filter(pct >= 5)
+small <- plot_df %>% dplyr::filter(pct < 5)
+
+# plot
+p <- ggplot(plot_df, aes(x = pct, y = group, fill = category)) +
   geom_col(width = 0.6, colour = "white") +
-  geom_text(aes(label = label), position = position_stack(vjust = 0.5),
-            size = 5, fontface = "bold", colour = "black") +
-  scale_fill_manual(values = c("Shared interactions" = "#D6604D", "Unique interactions" = "grey80")) +
-  labs(x = NULL, y = "Number of interactions", fill = NULL) +
-  theme_classic(base_size = 16) +
-  theme(axis.text = element_text(face = "bold", colour = "black"),
-        axis.title = element_text(face = "bold"),
-        legend.text = element_text(face = "bold"))
+  geom_text(data = big, aes(label = label), position = position_stack(vjust = 0.5),
+            size = 8, fontface = "bold", colour = "black") +
+  geom_text(data = small, aes(x = 101, label = label),
+            hjust = 0, size = 7, fontface = "bold", colour = "black") +
+  scale_fill_manual(values = c("Shared interactions" = "#D6604D",
+                               "Unique interactions" = "grey80"),
+                    breaks = c("Shared interactions", "Unique interactions")) +
+  scale_x_continuous(limits = c(0, 100), breaks = seq(0, 100, 25),
+                     labels = function(x) paste0(x, "%")) +
+  coord_cartesian(clip = "off") +
+  labs(x = "Interactions (%)", y = NULL, fill = NULL) +
+  theme_classic(base_size = 20) +
+  theme(axis.text   = element_text(face = "bold", colour = "black"),
+        axis.title  = element_text(face = "bold"),
+        legend.text = element_text(face = "bold"),
+        legend.position = "top",
+        plot.margin = margin(10, 40, 10, 10))
 
-ggsave("output/LN_Au_interactions.pdf", plot = p, width = 7, height = 8)
+ggsave("output/LN_Au_interactions_horizontal.pdf", plot = p, width = 10, height = 4.5)
 
 
 ```
-
 
 
 ## 11. Top shared interactions plot

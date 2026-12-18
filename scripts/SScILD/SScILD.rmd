@@ -127,6 +127,7 @@ saveRDS(SS.L, "data/process/SeuratObjects/SScILD/Low/SS.L.rds")
 # free the per-sample objects, no longer needed
 rm(obj, seurat_list, seurat_obj, nm, upper_names, lower_names)
 gc(full = TRUE)
+
 ```
 
 ################################## Upper lobe ##########################################
@@ -145,17 +146,20 @@ VlnPlot(SS.U, features = c("nCount_RNA", "nFeature_RNA", "percent.mt"), ncol = 3
 
 # QC thresholds set for this lobe, based on its own distribution
 SS.U <- subset(SS.U, subset = nFeature_RNA > 300 & nFeature_RNA < 7000 & percent.mt < 15)
+
 ```
 
 ## 4. Normalization, scaling, and PCA
 
 ```{r}
+
 SS.U <- NormalizeData(SS.U)
 SS.U <- FindVariableFeatures(SS.U)
 SS.U <- ScaleData(SS.U, vars.to.regress = c("nCount_RNA", "percent.mt"), features = VariableFeatures(object = SS.U))
 SS.U <- RunPCA(SS.U, features = VariableFeatures(object = SS.U))
 ElbowPlot(SS.U, ndims = 50, reduction = "pca")
 SS.U <- RunUMAP(SS.U, dims = 1:30)
+
 ```
 
 ## 5. Harmony integration and clustering resolutions
@@ -195,6 +199,7 @@ p <- DimPlot(SS.U, group.by = "res_0.6", label = TRUE, label.size = 5, reduction
   NoLegend() +
   labs(x = "UMAP.h", y = "UMAP.h")
 ggsave(filename = "output/SScILD/Upper/SSU_resolution.pdf", plot = p, width = 12, height = 8, dpi = 300)
+
 ```
 
 ## 6. Clustering and marker genes
